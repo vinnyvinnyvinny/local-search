@@ -1,0 +1,57 @@
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+
+export interface Config {
+  port: number;
+  host: string;
+  dataDir: string;
+  embedUrl: string;
+  allowedHosts: string[];
+  /** Largest ordinary request, in MB. */
+  maxRequestMb: number;
+  /** Largest file accepted by an import, in MB. */
+  maxImportMb: number;
+  /** How much words in common count when a check puts matches in order, from 0 to 1. */
+  sharedWordsWeight: number;
+}
+
+function wholeNumber(env: NodeJS.ProcessEnv, name: string, fallback: number, max = Number.MAX_SAFE_INTEGER): number {
+  const value = env[name];
+  if (value === undefined || value === '') return fallback;
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < 1 || n > max) {
+    const range = max === Number.MAX_SAFE_INTEGER ? 'above 0' : `from 1 to ${max}`;
+    throw new Error(`${name} must be a whole number ${range}, not "${value}"`);
+  }
+  return n;
+}
+
+function fraction(env: NodeJS.ProcessEnv, name: string, fallback: number): number {
+  const value = env[name];
+  if (value === undefined || value === '') return fallback;
+  const n = value.trim() === '' ? NaN : Number(value);
+  if (!(n >= 0 && n <= 1)) throw new Error(`${name} must be a number from 0 to 1, not "${value}"`);
+  return n;
+}
+
+function webAddress(env: NodeJS.ProcessEnv, name: string, fallback: string): string {
+  const value = env[name] || fallback;
+  if (!URL.canParse(value) || !/^https?:$/.test(new URL(value).protocol)) {
+    throw new Error(`${name} must be a web address such as ${fallback}, not "${value}"`);
+  }
+  return value.replace(/\/+$/, '');
+}
+
+/** Throws if a setting is invalid, so a mistake stops the service instead of being ignored. */
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
+  return {
+    port: wholeNumber(env, 'PORT', 9878, 65535),
+    host: env['HOST'] || '127.0.0.1',
+    dataDir: env['SEARCH_DATA_DIR'] || join(homedir(), '.local-search'),
+    embedUrl: webAddress(env, 'EMBED_URL', 'http://localhost:9877'),
+    allowedHosts: (env['ALLOWED_HOSTS'] ?? '').split(',').map(h => h.trim()).filter(Boolean),
+    maxRequestMb: wholeNumber(env, 'SEARCH_MAX_REQUEST_MB', 10, 1024),
+    maxImportMb: wholeNumber(env, 'SEARCH_MAX_IMPORT_MB', 1024),
+    sharedWordsWeight: fraction(env, 'SEARCH_SHARED_WORDS_WEIGHT', 0.15),
+  };
+}

@@ -1,0 +1,16 @@
+# For working on the code. Builds from this folder, and uses its own name, port and
+# data, so it can run beside an installed copy:
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build
+name: local-search-dev
+
+services:
+  local-search:
+    image: local-search:dev
+    build: .
+    ports: !override
+      - "127.0.0.1:${DEV_PORT:-9978}:9878"
+    restart: "no"
+
+networks:
+  default:
+    name: local-search-dev

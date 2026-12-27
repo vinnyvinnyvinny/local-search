@@ -1,0 +1,130 @@
+# local-search
+
+Search by meaning for your app, running on your own computer. Send it text, then ask questions in plain language. It uses [local-embed](https://github.com/vinnyvinnyvinny/local-embed) to understand meaning, and keeps everything in one file.
+
+**Port:** 9878
+**Requires:** Docker
+
+## Quick start
+
+In a new folder:
+
+```bash
+curl -fO https://raw.githubusercontent.com/vinnyvinnyvinny/local-search/v0.1.0/docker-compose.yml
+docker compose up -d
+```
+
+This also starts a local-embed, which downloads its model (about 138 MB) the first time. Until `curl http://localhost:9878/health` says `"model_ready": true`, searches answer with error 503.
+
+To try it in your browser, open [http://localhost:9878](http://localhost:9878). To use it from code, carry on below.
+
+If your app runs in Docker Compose, [local-ai-kit](https://github.com/vinnyvinnyvinny/local-ai-kit) can put this inside it.
+
+Add some documents:
+
+```bash
+curl -X PUT http://localhost:9878/collections/notes/documents -H 'Content-Type: application/json' -d '{
+  "wait": true,
+  "documents": [
+    { "id": "bins", "text": "Bins go out on Tuesday evening.", "labels": { "area": "home" } },
+    { "id": "boiler", "text": "The boiler was last serviced in March.", "labels": { "area": "heating" } }
+  ]
+}'
+```
+
+Then search:
+
+```bash
+curl http://localhost:9878/collections/notes/search -H 'Content-Type: application/json' \
+  -d '{ "query": "When do I put the rubbish out?" }'
+```
+
+Every request is described in [API.md](API.md).
+
+## What to know
+
+- **Adding is quick, but embedding is not.** Text is saved at once, and becomes searchable when it has been embedded in the background. On a small laptop, allow one or two seconds for each 1,000 characters. Until then, answers say `"complete": false`.
+- **Scores have no fixed meaning.** What counts as a good match depends on your text, so try some real questions before choosing a cut-off.
+- **It searches by meaning, not by exact words.** It can miss names, codes and part numbers.
+- **Filters are not a security barrier,** and there is no login. Anyone who can reach the service can read everything in it.
+
+### "Do I already have this?"
+
+`POST /collections/:name/check` finds entries that may already say the same thing. It suggests, and your app decides: "moved in 2019" and "moved in 2021" score as close. To choose a cut-off, check 20 or so texts you know are repeats, and as many you know are new, and see where their scores separate. For matches near the cut-off, ask a person or a language model.
+
+## Your data
+
+Documents are in the Docker volume `local-search_data`, unencrypted. **`docker compose down -v` deletes them.** `docker compose down` does not.
+
+To back up a collection, or move it to another computer:
+
+```bash
+curl -f http://localhost:9878/collections/notes/export -o notes.jsonl
+curl -f http://localhost:9878/collections/notes/import -H 'Content-Type: application/x-ndjson' --data-binary @notes.jsonl
+```
+
+The file includes embeddings. An import tests a few of them, and uses them all if this computer makes the same ones. If not, it makes them again from the text.
+
+## Settings
+
+Download [.env.example](.env.example), save it as `.env`, edit it, then run `docker compose up -d`.
+
+| Variable | Default | Description |
+|---|---|---|
+| `PORT` | `9878` | Service port (the host port with Docker) |
+| `BIND_ADDRESS` | `127.0.0.1` | Host address to listen on, with Docker |
+| `HOST` | `127.0.0.1` | The same, without Docker |
+| `ALLOWED_HOSTS` | none | Extra host names to accept, comma-separated |
+| `EMBED_URL` | `http://localhost:9877` | Where local-embed is, without Docker. It must be version 1.2.0 or newer |
+| `SEARCH_DATA_DIR` | `~/.local-search` | Where data is kept, without Docker |
+| `SEARCH_SHARED_WORDS_WEIGHT` | `0.15` | How much words in common count when a check puts matches in order, from 0 to 1. A request can set its own |
+| `SEARCH_MAX_REQUEST_MB` | `10` | Largest ordinary request |
+| `SEARCH_MAX_IMPORT_MB` | `1024` | Largest file to import |
+| `SEARCH_MEMORY_LIMIT` | `1g` | Memory limit, with Docker |
+
+Chunk size is set for each collection: see [API.md](API.md#put-collectionsname).
+
+Logs never contain your text, questions or document ids.
+
+## Reaching it from another container
+
+Attach the other container to the `local-search` network, and use `http://local-search:9878`. With Docker Desktop, `http://host.docker.internal:9878` works as well.
+
+## When local-embed is updated
+
+A new version can make different embeddings, which can't be compared with old ones. local-search notices this by itself and embeds everything again. Searches meanwhile cover what is done so far, with `"complete": false`.
+
+## Development
+
+Needs Node.js 24 and pnpm 11.
+
+```bash
+pnpm install
+pnpm test
+```
+
+The tests use a stand-in for local-embed. To test an image with a real one:
+
+```bash
+docker build -t local-search:dev .
+scripts/smoke-test.sh local-search:dev
+```
+
+To run your changes beside an installed copy, on port 9978:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build
+```
+
+[DESIGN.md](DESIGN.md) explains how it works.
+
+### Releasing
+
+1. Set the new version in `package.json`, `docker-compose.yml` and the README's download link, and describe it in `CHANGELOG.md`.
+2. Once that is on `main` and its checks pass, push a matching tag such as `v0.1.1`.
+
+GitHub then tests the image on Intel/AMD and ARM, and publishes it only if both pass.
+
+## Licence
+
+[MIT](LICENSE). The Docker image also contains third-party packages under their own licences: see [the notices](THIRD-PARTY-NOTICES.txt).

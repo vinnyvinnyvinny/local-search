@@ -1,0 +1,13 @@
+Third-party notices for the local-search Docker image
+=====================================================
+
+The image contains third-party packages, each under its own licence. Most
+include their licence text in their folder under /app/node_modules. This one
+does not, so it is listed here:
+
+abstract-logging
+  MIT License. https://github.com/jsumners/abstract-logging
+
+The image is based on the official Node.js image, which includes Node.js,
+SQLite and Debian packages under their own licences:
+https://github.com/nodejs/docker-node

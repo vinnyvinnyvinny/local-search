@@ -1,0 +1,264 @@
+import Fastify, { type FastifyError, type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
+import { createWriteStream, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
+import { Readable, Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { fileURLToPath } from 'node:url';
+import { refusalReason } from './access.js';
+import { loadConfig, type Config } from './config.js';
+import { EmbedClient, type Embedder } from './embed-client.js';
+import { RequestError } from './errors.js';
+import { PAGE } from './page.js';
+import { invalid, readDocuments, readCheck, readName, readSearch, readSettings } from './input.js';
+import { Store, type Collection, type Hit } from './store.js';
+import { exportLines, importFile } from './transfer.js';
+import { sharedWords, words } from './words.js';
+import { Worker } from './worker.js';
+
+const { version: VERSION } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string };
+
+const SLOW_REQUEST_MS = 5000;
+const HEALTH_LIMIT_MS = 2000;
+const WAIT_MS = 30_000;
+// Keep below stop_grace_period in docker-compose.yml.
+const SHUTDOWN_LIMIT_MS = 25_000;
+
+// How many of the closest documents a check compares word by word.
+const CHECK_CANDIDATES = 200;
+
+const MB = 1024 * 1024;
+const round = (score: number): number => Math.round(score * 10_000) / 10_000;
+
+type Named = { Params: { name: string } };
+
+export interface Options extends Partial<Config> {
+  embedder?: Embedder;
+  /** How long `"wait": true` waits. */
+  waitMs?: number;
+}
+
+export async function buildServer({ embedder: givenEmbedder, waitMs = WAIT_MS, ...overrides }: Options = {}): Promise<FastifyInstance> {
+  const config: Config = { ...loadConfig(), ...overrides };
+  const embedder = givenEmbedder ?? new EmbedClient(config.embedUrl);
+  const store = new Store(join(config.dataDir, 'local-search.db'));
+  const worker = new Worker(store, embedder);
+  // Left by an import that was interrupted.
+  for (const file of readdirSync(config.dataDir)) {
+    if (/^import-[0-9a-f-]+\.tmp$/.test(file)) rmSync(join(config.dataDir, file), { force: true });
+  }
+  const server = Fastify({ logger: false, bodyLimit: config.maxRequestMb * MB });
+
+  server.addHook('onRequest', async request => {
+    const reason = refusalReason(request.headers.host, request.headers.origin, config.allowedHosts);
+    if (reason) throw new RequestError(403, reason);
+  });
+
+  server.setErrorHandler((err: FastifyError | RequestError, _request, reply) => {
+    if (err instanceof RequestError) return reply.status(err.status).send({ error: err.message });
+    // Fastify's own refusals, such as for a body that is not JSON.
+    if ('statusCode' in err && err.statusCode && err.statusCode < 500) return reply.status(err.statusCode).send({ error: err.message });
+    console.error(`[search] ${err.message}`);
+    return reply.status(500).send({ error: 'Something went wrong. The service log says more' });
+  });
+  server.setNotFoundHandler((_request, reply) => reply.status(404).send({ error: 'Unknown address' }));
+
+  // Logs must never include document text, questions or ids.
+  server.addHook('onResponse', async (request: FastifyRequest, reply: FastifyReply) => {
+    if (reply.statusCode < 400 && reply.elapsedTime < SLOW_REQUEST_MS) return;
+    console.log(`[search] ${request.method} ${request.routeOptions.url ?? '(unknown path)'} ${reply.statusCode} in ${Math.round(reply.elapsedTime)}ms`);
+  });
+
+  server.addHook('onReady', async () => worker.start());
+  server.addHook('onClose', async () => {
+    await worker.stop();
+    store.close();
+  });
+
+  const describe = (collection: Collection) => {
+    const counts = store.counts(collection.id);
+    return {
+      name: collection.name,
+      chunk_size: collection.chunk_size,
+      chunk_overlap: collection.chunk_overlap,
+      ...counts,
+      ...(counts.failed > 0 && { failed_ids: store.failedIds(collection.id) }),
+    };
+  };
+  const isComplete = (collection: Collection): boolean => {
+    const { waiting, failed } = store.counts(collection.id);
+    return waiting + failed === 0;
+  };
+
+  // ── Service ───────────────────────────────────────────────────────────────
+
+  server.get('/', async (_request, reply) => {
+    // The page may talk to this service and nothing else.
+    reply.header('content-security-policy', "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+    return reply.type('text/html; charset=utf-8').send(PAGE);
+  });
+
+  server.get('/health', async () => {
+    const limit = new Promise<null>(resolve => setTimeout(resolve, HEALTH_LIMIT_MS, null).unref());
+    const embed = await Promise.race([embedder.status().catch(() => null), limit]);
+    return { status: 'ok', version: VERSION, model_ready: embed?.ready ?? false, waiting: store.waiting() };
+  });
+
+  // ── Collections ───────────────────────────────────────────────────────────
+
+  server.get('/collections', async () => ({ collections: store.collections().map(describe) }));
+
+  server.get<Named>('/collections/:name', async request => describe(store.get(request.params.name)));
+
+  server.put<Named>('/collections/:name', async request => {
+    const name = readName(request.params.name);
+    const collection = store.configure(name, readSettings(request.body, store.find(name) ?? undefined));
+    worker.wake();
+    return describe(collection);
+  });
+
+  server.delete<Named>('/collections/:name', async (request, reply) => {
+    store.remove(request.params.name);
+    worker.wake();
+    return reply.status(204).send();
+  });
+
+  // ── Documents ─────────────────────────────────────────────────────────────
+
+  server.put<Named>('/collections/:name/documents', async (request, reply) => {
+    const name = readName(request.params.name);
+    const { documents, wait } = readDocuments(request.body);
+    const queued = store.put(name, documents);
+    worker.wake();
+    const ids = documents.map(document => document.id);
+    const searchable = wait ? await worker.waitFor(name, ids, waitMs) : !store.anyWaiting(name, ids);
+    return reply.status(searchable ? 200 : 202).send({ documents: documents.length, queued, searchable });
+  });
+
+  server.delete<{ Params: { name: string; '*': string } }>('/collections/:name/documents/*', async (request, reply) => {
+    store.removeDocument(request.params.name, request.params['*']);
+    worker.wake();
+    return reply.status(204).send();
+  });
+
+  // ── Searching ─────────────────────────────────────────────────────────────
+
+  server.post<Named>('/collections/:name/search', async request => {
+    const { text, limit, scope } = readSearch(request.body);
+    store.get(request.params.name);
+    await worker.check();
+    const { vector } = await embedder.embed(text, 'search_query');
+    const collection = store.get(request.params.name); // It may have been deleted meanwhile.
+    const results = store.nearest(collection.id, vector, limit, scope).map(({ id, labels, chunkId, score }) => ({ id, chunk: store.chunkText(chunkId), score: round(score), labels }));
+    return { complete: isComplete(collection), results };
+  });
+
+  server.post<Named>('/collections/:name/check', async request => {
+    const { text, limit, scope, weight } = readCheck(request.body, config.sharedWordsWeight);
+    const { chunk_size: size } = store.get(request.params.name);
+    if (text.trim().length > size) throw invalid(`text must fit in one chunk, which is ${size} characters in this collection`);
+    await worker.check();
+    const { vector } = await embedder.embed(text.trim(), 'search_document');
+    const collection = store.get(request.params.name);
+
+    const identical = store.identical(collection.id, text, scope);
+    const matches = identical.map(({ id, text: chunk, labels }) => ({ id, chunk: chunk.trim(), exact: true, score: 1, shared_words: 1, labels }));
+    const found = new Set(identical.map(({ id }) => id));
+    const wanted = words(text);
+    const order = ({ score, shared_words }: { score: number; shared_words: number }) => score + weight * shared_words;
+    const near = store
+      .nearest(collection.id, vector, CHECK_CANDIDATES + found.size, scope)
+      .filter(({ id }) => !found.has(id))
+      .map(({ id, labels, chunkId, score }: Hit) => {
+        const chunk = store.chunkText(chunkId);
+        return { id, chunk, exact: false, score: round(score), shared_words: round(sharedWords(wanted, words(chunk))), labels };
+      })
+      .sort((a, b) => order(b) - order(a));
+    return { complete: isComplete(collection), matches: [...matches, ...near].slice(0, limit) };
+  });
+
+  // ── Export and import ─────────────────────────────────────────────────────
+
+  server.get<Named & { Querystring: { embeddings?: string } }>('/collections/:name/export', async (request, reply) => {
+    const { embeddings = 'true' } = request.query;
+    if (embeddings !== 'true' && embeddings !== 'false') throw invalid('embeddings must be true or false');
+    const collection = store.get(request.params.name);
+    reply.header('content-type', 'application/x-ndjson; charset=utf-8');
+    reply.header('content-disposition', `attachment; filename="${collection.name}.jsonl"`);
+    return reply.send(Readable.from(exportLines(store, collection, embeddings === 'true')));
+  });
+
+  // In a scope of its own, because its body goes to a file instead of being read as JSON.
+  let importing = false;
+  await server.register(async scope => {
+    scope.removeAllContentTypeParsers();
+    scope.addContentTypeParser('*', (_request, _payload, done) => done(null));
+
+    scope.post<Named & { Querystring: { mode?: string } }>('/collections/:name/import', { bodyLimit: config.maxImportMb * MB }, async request => {
+      const name = readName(request.params.name);
+      const { mode = null } = request.query;
+      if (mode !== null && mode !== 'merge' && mode !== 'replace') throw invalid('mode must be merge or replace');
+      if (!mode && store.find(name)) throw new RequestError(409, `Collection ${name} already exists. To import into it, add ?mode=merge or ?mode=replace`);
+      if (importing) throw new RequestError(409, 'Another import is running. Try again when it has finished');
+      importing = true;
+      const file = join(config.dataDir, `import-${randomUUID()}.tmp`);
+      try {
+        let bytes = 0;
+        const limit = new Transform({
+          transform(chunk: Buffer, _encoding, done) {
+            bytes += chunk.length;
+            if (bytes > config.maxImportMb * MB) done(new RequestError(413, `The file is over ${config.maxImportMb} MB. SEARCH_MAX_IMPORT_MB can raise this`));
+            else done(null, chunk);
+          },
+        });
+        await pipeline(request.raw, limit, createWriteStream(file, { mode: 0o600 }));
+        return await importFile({ store, worker, embedder }, file, name, mode);
+      } finally {
+        importing = false;
+        rmSync(file, { force: true });
+      }
+    });
+  });
+
+  return server;
+}
+
+// Finishes requests already being handled, then exits. A second signal, or taking
+// too long, exits straight away.
+function stopOnSignal(server: FastifyInstance): void {
+  let stopping = false;
+  const stop = (signal: string) => {
+    if (stopping) process.exit(1);
+    stopping = true;
+    console.log(`[search] ${signal} received, finishing active requests`);
+    setTimeout(() => {
+      console.error('[search] Requests still running, stopping anyway');
+      process.exit(1);
+    }, SHUTDOWN_LIMIT_MS);
+    server.close().then(
+      () => {
+        console.log('[search] Stopped');
+        process.exit(0);
+      },
+      (err: unknown) => {
+        console.error('[search] Stopping failed:', err instanceof Error ? err.message : err);
+        process.exit(1);
+      },
+    );
+  };
+  process.on('SIGTERM', stop);
+  process.on('SIGINT', stop);
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  try {
+    const config = loadConfig();
+    const server = await buildServer(config);
+    stopOnSignal(server);
+    await server.listen({ port: config.port, host: config.host });
+    console.log(`[search] Listening on ${config.host}:${config.port}, using local-embed at ${config.embedUrl}`);
+  } catch (err) {
+    console.error('[search] Fatal:', err instanceof Error ? err.message : err);
+    process.exit(1);
+  }
+}

@@ -1,0 +1,150 @@
+# API reference
+
+Base URL: `http://localhost:9878`
+
+Bodies are JSON. Errors look like `{ "error": "What went wrong" }`. Misspelt field names are refused, not ignored.
+
+| Status | Meaning |
+|---|---|
+| `400` | Something in the request is wrong |
+| `403` | The `Host` or `Origin` isn't allowed: see `ALLOWED_HOSTS` |
+| `404` | No such collection or document |
+| `409` | The collection already exists, or another import is running |
+| `413` | The request is too large |
+| `503` | local-embed can't be reached, or has no model yet. Try again later |
+
+## Collections
+
+A collection is a separate set of documents. It is created when first used. Names can have up to 100 letters, numbers, dots, dashes and underscores.
+
+### GET /collections
+
+Lists every collection, each as below.
+
+### GET /collections/:name
+
+```json
+{ "name": "notes", "chunk_size": 1000, "chunk_overlap": 150, "documents": 3, "chunks": 3, "waiting": 0, "failed": 0 }
+```
+
+- `waiting`: documents still to be embedded.
+- `failed`: documents that local-embed couldn't embed after three tries. `failed_ids` then lists up to 20. They are tried again when sent again, or when the service restarts.
+
+### PUT /collections/:name
+
+Sets how text is split into chunks. Creates the collection if needed.
+
+```json
+{ "chunk_size": 1000, "chunk_overlap": 150 }
+```
+
+| Field | Default | Allowed |
+|---|---|---|
+| `chunk_size` | 1,000 characters | 200 to 8,000 |
+| `chunk_overlap` | 150 characters | 0 to half of `chunk_size` |
+
+A change splits and embeds every document again, in the background. The old chunks stay searchable until the new ones are ready.
+
+### DELETE /collections/:name
+
+Deletes a collection and everything in it. Answers `204`.
+
+## Documents
+
+### PUT /collections/:name/documents
+
+Adds documents, or replaces those with the same `id`.
+
+```json
+{
+  "documents": [
+    { "id": "bins", "text": "Bins go out on Tuesday evening.", "labels": { "area": "home", "tags": ["weekly"] } }
+  ],
+  "wait": false
+}
+```
+
+- `labels` (optional): text, numbers, true or false, or lists of those.
+- `wait` (optional): answer once these documents are searchable, or after 30 seconds.
+
+```json
+{ "documents": 1, "queued": 1, "searchable": false }
+```
+
+The status is `200` if they are all searchable, and `202` if not yet. `queued` counts documents with new text. Unchanged text isn't embedded again, and new labels apply at once.
+
+### DELETE /collections/:name/documents/:id
+
+Answers `204`. Encode special characters in the id, as in any web address.
+
+## Searching
+
+### POST /collections/:name/search
+
+```json
+{ "query": "When do I put the rubbish out?", "filter": { "area": "home" }, "ids": ["bins", "boiler"], "limit": 5 }
+```
+
+- `filter` (optional): every label given must match. In lists, one item in common is enough.
+- `ids` (optional): look only at these documents.
+- `limit` (optional): 1 to 100. The default is 5.
+
+```json
+{ "complete": true, "results": [
+  { "id": "bins", "chunk": "Bins go out on Tuesday evening.", "score": 0.7812, "labels": { "area": "home", "tags": ["weekly"] } }
+] }
+```
+
+Each document appears once, with its best chunk, closest first. `complete` is `false` while the collection has documents that are waiting or failed.
+
+### POST /collections/:name/check
+
+Finds entries that may already say the same thing as a new text.
+
+```json
+{ "text": "The bins are collected on Tuesdays", "filter": { "area": "home" }, "limit": 5, "shared_words_weight": 0.15 }
+```
+
+`filter`, `ids` and `limit` work as for a search. The text must fit in one chunk.
+
+```json
+{ "complete": true, "matches": [
+  { "id": "bins", "chunk": "Bins go out on Tuesday evening.", "exact": false, "score": 0.8421, "shared_words": 0.5, "labels": { "area": "home" } }
+] }
+```
+
+- `exact`: the whole document has the same text, ignoring capitals and spacing. These come first, and are found even while waiting to be embedded.
+- `score`: how close the meaning is.
+- `shared_words`: how many words they have in common, from 0 to 1, leaving out common English words.
+
+Other matches are in order of `score + shared_words_weight × shared_words`. `shared_words_weight` (optional) is 0 to 1. The default is the service's `SEARCH_SHARED_WORDS_WEIGHT` setting, or 0.15 if that isn't set. Use 0 to go by meaning alone, or more if the exact words matter in your text. It changes only the order, and so which matches fit within `limit`: the numbers returned stay the same. Only the 200 documents closest in meaning are considered.
+
+## Export and import
+
+### GET /collections/:name/export
+
+Downloads the collection as it is at that moment, with one line of JSON for each document. Add `?embeddings=false` for a much smaller file, which is embedded again when imported.
+
+### POST /collections/:name/import
+
+Send an exported file as the body. The name doesn't have to be the one it was exported from.
+
+| Address | If the collection exists |
+|---|---|
+| `/collections/notes/import` | Refuse, with `409` |
+| `/collections/notes/import?mode=merge` | Add the file's documents, replacing those with the same id. Keep the rest, and the collection's chunk settings |
+| `/collections/notes/import?mode=replace` | Swap everything for what is in the file |
+
+```json
+{ "documents": 3, "embeddings": "reused", "waiting": 0 }
+```
+
+`embeddings` is `reused` if a sample of 10 chunks gave the same embeddings here, and `rebuilding` if everything in the file is being embedded again. Any document edited in the file is embedded again either way. A damaged or incomplete file is refused, and changes nothing.
+
+## GET /health
+
+```json
+{ "status": "ok", "version": "0.1.0", "model_ready": true, "waiting": 0 }
+```
+
+`model_ready` says whether local-embed can be used. `waiting` counts documents to be embedded in all collections. `status` is `ok` either way.

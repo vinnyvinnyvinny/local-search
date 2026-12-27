@@ -1,0 +1,508 @@
+import { createHash } from 'node:crypto';
+import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { DEFAULT_CHUNKS, type ChunkSettings } from './chunker.js';
+import { fromBytes, similarity, toBytes } from './embed-client.js';
+import { RequestError } from './errors.js';
+
+export type LabelValue = string | number | boolean;
+export type Labels = Record<string, LabelValue | LabelValue[]>;
+
+export interface DocumentInput {
+  id: string;
+  text: string;
+  labels: Labels;
+}
+
+/** Which documents a search looks at. */
+export interface Scope {
+  filter?: Labels;
+  ids?: string[];
+}
+
+export interface Collection extends ChunkSettings {
+  id: number;
+  name: string;
+}
+
+export interface Hit {
+  id: string;
+  labels: Labels;
+  chunkId: number;
+  score: number;
+}
+
+/** What a stored embedding was made with. The epoch goes up each time embeddings change. */
+export interface Identity {
+  epoch: number;
+  version: string;
+  model: string;
+  probes: string[];
+}
+
+/** One document waiting to be split and embedded, as it was when it was picked up. */
+export interface Job extends ChunkSettings {
+  row: number;
+  version: number;
+  text: string;
+  state: number;
+  epoch: number;
+}
+
+export interface EmbeddedChunk {
+  text: string;
+  vector: Float32Array;
+}
+
+// A document's place in the queue. New text goes ahead of rebuilds.
+export const READY = 0;
+export const NEW = 1;
+export const REBUILD = 2;
+export const FAILED = 3;
+
+const MAX_ATTEMPTS = 3;
+
+const SCHEMA = `
+  CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+  -- An import is built up in a collection without a name, then named in one step.
+  CREATE TABLE IF NOT EXISTS collections (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE,
+    chunk_size INTEGER NOT NULL, chunk_overlap INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS documents (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    collection_id INTEGER NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
+    doc_id TEXT NOT NULL, text TEXT NOT NULL, match_key TEXT NOT NULL, labels TEXT NOT NULL,
+    version INTEGER NOT NULL DEFAULT 1, state INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (collection_id, doc_id)
+  );
+  CREATE INDEX IF NOT EXISTS documents_queue ON documents(state, id);
+  CREATE INDEX IF NOT EXISTS documents_match ON documents(collection_id, match_key);
+  CREATE TABLE IF NOT EXISTS chunks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL, text TEXT NOT NULL, embedding BLOB NOT NULL, epoch INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS chunks_document ON chunks(document_id, position);
+  -- Chunks of a long document finished so far, so a restart doesn't lose them.
+  CREATE TABLE IF NOT EXISTS staged (
+    document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+    text_key TEXT NOT NULL, embedding BLOB NOT NULL, epoch INTEGER NOT NULL,
+    PRIMARY KEY (document_id, text_key)
+  );
+`;
+
+const hash = (text: string): string => createHash('sha256').update(text).digest('hex');
+
+/** The same for texts that differ only in capitals and spacing. */
+export const matchKey = (text: string): string => hash(text.normalize('NFC').toLowerCase().replace(/\s+/g, ' ').trim());
+
+interface HeldDocument {
+  id: string;
+  labels: Labels;
+  chunks: { id: number; vector: Float32Array }[];
+}
+
+const asList = <T>(value: T | T[]): T[] => (Array.isArray(value) ? value : [value]);
+
+/** Every label in the filter must match. In lists, one item in common is enough. */
+export function matchesFilter(labels: Labels, filter: Labels): boolean {
+  return Object.entries(filter).every(([name, wanted]) => {
+    if (!Object.hasOwn(labels, name)) return false;
+    const has = asList(labels[name]!);
+    return asList(wanted).some(value => has.includes(value));
+  });
+}
+
+export class Store {
+  private readonly db: DatabaseSync;
+  /** Embeddings of every searchable document, by collection and then by row. */
+  private readonly held = new Map<number, Map<number, HeldDocument>>();
+
+  constructor(private readonly file: string) {
+    if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true });
+    this.db = new DatabaseSync(file);
+    this.db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
+    const { user_version: version } = this.db.prepare('PRAGMA user_version').get() as { user_version: number };
+    if (version > 1) throw new Error('The data was made by a newer version of local-search');
+    this.db.exec(SCHEMA);
+    this.db.exec('PRAGMA user_version = 1');
+    // Left by an import that was interrupted.
+    this.db.exec('DELETE FROM collections WHERE name IS NULL');
+    this.db.prepare('UPDATE documents SET state = ?, attempts = 0 WHERE state = ?').run(NEW, FAILED);
+    for (const { id } of this.db.prepare('SELECT id FROM collections').all() as { id: number }[]) this.load(id);
+  }
+
+  close(): void {
+    this.db.close();
+  }
+
+  private transaction<T>(work: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = work();
+      this.db.exec('COMMIT');
+      return result;
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  // ── What embeddings were made with ─────────────────────────────────────────
+
+  identity(): Identity | null {
+    const row = this.db.prepare("SELECT value FROM meta WHERE key = 'embedding'").get() as { value: string } | undefined;
+    return row ? (JSON.parse(row.value) as Identity) : null;
+  }
+
+  get epoch(): number {
+    return this.identity()?.epoch ?? 0;
+  }
+
+  /** Records what embeddings are made with. If they changed, everything has to be embedded again. */
+  setIdentity(identity: Omit<Identity, 'epoch'>, changed: boolean): void {
+    const epoch = this.epoch + (changed ? 1 : 0);
+    this.transaction(() => {
+      this.db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('embedding', ?)").run(JSON.stringify({ epoch, ...identity }));
+      if (!changed) return;
+      this.db.prepare('UPDATE documents SET state = ?, attempts = 0 WHERE state IN (?, ?)').run(REBUILD, READY, FAILED);
+      this.db.exec('DELETE FROM staged');
+    });
+    if (changed) for (const documents of this.held.values()) documents.clear();
+  }
+
+  // ── Collections ────────────────────────────────────────────────────────────
+
+  collections(): Collection[] {
+    return this.db.prepare('SELECT id, name, chunk_size, chunk_overlap FROM collections WHERE name IS NOT NULL ORDER BY name').all() as unknown as Collection[];
+  }
+
+  find(name: string): Collection | null {
+    const row = this.db.prepare('SELECT id, name, chunk_size, chunk_overlap FROM collections WHERE name = ?').get(name);
+    return (row as unknown as Collection | undefined) ?? null;
+  }
+
+  get(name: string): Collection {
+    const collection = this.find(name);
+    if (!collection) throw new RequestError(404, `No collection named ${name}`);
+    return collection;
+  }
+
+  private create(name: string | null, settings: ChunkSettings): number {
+    const { lastInsertRowid } = this.db
+      .prepare('INSERT INTO collections (name, chunk_size, chunk_overlap) VALUES (?, ?, ?)')
+      .run(name, settings.chunk_size, settings.chunk_overlap);
+    const id = Number(lastInsertRowid);
+    this.held.set(id, new Map());
+    return id;
+  }
+
+  /** Creates a collection, or changes how it is split. A change puts all its documents back in the queue. */
+  configure(name: string, settings: ChunkSettings): Collection {
+    const existing = this.find(name);
+    if (!existing) this.create(name, settings);
+    else if (existing.chunk_size !== settings.chunk_size || existing.chunk_overlap !== settings.chunk_overlap) {
+      this.transaction(() => {
+        this.db.prepare('UPDATE collections SET chunk_size = ?, chunk_overlap = ? WHERE id = ?').run(settings.chunk_size, settings.chunk_overlap, existing.id);
+        this.db
+          .prepare('UPDATE documents SET state = ?, attempts = 0 WHERE collection_id = ? AND state IN (?, ?)')
+          .run(REBUILD, existing.id, READY, FAILED);
+      });
+    }
+    return this.get(name);
+  }
+
+  remove(name: string): void {
+    const { id } = this.get(name);
+    this.db.prepare('DELETE FROM collections WHERE id = ?').run(id);
+    this.held.delete(id);
+  }
+
+  counts(collection: number): { documents: number; chunks: number; waiting: number; failed: number } {
+    const row = this.db
+      .prepare('SELECT count(*) AS documents, coalesce(sum(state IN (1, 2)), 0) AS waiting, coalesce(sum(state = 3), 0) AS failed FROM documents WHERE collection_id = ?')
+      .get(collection) as { documents: number; waiting: number; failed: number };
+    let chunks = 0;
+    for (const document of this.held.get(collection)?.values() ?? []) chunks += document.chunks.length;
+    return { documents: row.documents, chunks, waiting: row.waiting, failed: row.failed };
+  }
+
+  failedIds(collection: number, limit = 20): string[] {
+    const rows = this.db.prepare('SELECT doc_id FROM documents WHERE collection_id = ? AND state = ? ORDER BY id LIMIT ?').all(collection, FAILED, limit);
+    return (rows as { doc_id: string }[]).map(row => row.doc_id);
+  }
+
+  waiting(): number {
+    const row = this.db
+      .prepare('SELECT count(*) AS n FROM documents d JOIN collections c ON c.id = d.collection_id WHERE d.state IN (1, 2) AND c.name IS NOT NULL')
+      .get() as { n: number };
+    return row.n;
+  }
+
+  // ── Documents ──────────────────────────────────────────────────────────────
+
+  /** Saves documents, and queues the ones whose text is new. Returns how many that was. */
+  put(name: string, documents: DocumentInput[]): number {
+    const collection = this.find(name);
+    const relabelled: [number, Labels][] = [];
+    let queued = 0;
+    const id = this.transaction(() => {
+      const target = collection?.id ?? this.create(name, DEFAULT_CHUNKS);
+      const existing = this.db.prepare('SELECT id, text, state FROM documents WHERE collection_id = ? AND doc_id = ?');
+      const insert = this.db.prepare('INSERT INTO documents (collection_id, doc_id, text, match_key, labels, state) VALUES (?, ?, ?, ?, ?, ?)');
+      const relabel = this.db.prepare('UPDATE documents SET labels = ? WHERE id = ?');
+      for (const { id: docId, text, labels } of documents) {
+        const old = existing.get(target, docId) as { id: number; text: string; state: number } | undefined;
+        if (!old) insert.run(target, docId, text, matchKey(text), JSON.stringify(labels), NEW);
+        else {
+          relabel.run(JSON.stringify(labels), old.id);
+          relabelled.push([old.id, labels]);
+          if (old.text === text && old.state !== FAILED) continue;
+          this.replaceText(old.id, text);
+        }
+        queued++;
+      }
+      return target;
+    });
+    const held = this.held.get(id)!;
+    for (const [row, labels] of relabelled) {
+      const document = held.get(row);
+      if (document) document.labels = labels;
+    }
+    return queued;
+  }
+
+  private replaceText(row: number, text: string): void {
+    this.db
+      .prepare('UPDATE documents SET text = ?, match_key = ?, version = version + 1, state = ?, attempts = 0 WHERE id = ?')
+      .run(text, matchKey(text), NEW, row);
+  }
+
+  removeDocument(name: string, docId: string): void {
+    const { id } = this.get(name);
+    const row = this.db.prepare('SELECT id FROM documents WHERE collection_id = ? AND doc_id = ?').get(id, docId) as { id: number } | undefined;
+    if (!row) throw new RequestError(404, 'No document with that id');
+    this.db.prepare('DELETE FROM documents WHERE id = ?').run(row.id);
+    this.held.get(id)!.delete(row.id);
+  }
+
+  /** Whether any of these documents are still waiting. */
+  anyWaiting(name: string, ids: string[]): boolean {
+    const collection = this.find(name);
+    if (!collection) return false;
+    const state = this.db.prepare('SELECT state FROM documents WHERE collection_id = ? AND doc_id = ?');
+    return ids.some(id => {
+      const row = state.get(collection.id, id) as { state: number } | undefined;
+      return row !== undefined && (row.state === NEW || row.state === REBUILD);
+    });
+  }
+
+  // ── The queue ──────────────────────────────────────────────────────────────
+
+  nextJob(): Job | null {
+    const row = this.db
+      .prepare(
+        `SELECT d.id AS row, d.version, d.text, d.state, c.chunk_size, c.chunk_overlap
+         FROM documents d JOIN collections c ON c.id = d.collection_id
+         WHERE d.state IN (1, 2) AND c.name IS NOT NULL ORDER BY d.state, d.id LIMIT 1`,
+      )
+      .get() as Omit<Job, 'epoch'> | undefined;
+    return row ? { ...row, epoch: this.epoch } : null;
+  }
+
+  /** Whether new text arrived that should go ahead of a rebuild. */
+  hasNew(): boolean {
+    return this.db.prepare('SELECT 1 FROM documents d JOIN collections c ON c.id = d.collection_id WHERE d.state = 1 AND c.name IS NOT NULL LIMIT 1').get() !== undefined;
+  }
+
+  /** An embedding this document already has for the same text. */
+  reusable(job: Job, text: string): Float32Array | null {
+    const row =
+      this.db.prepare('SELECT embedding FROM chunks WHERE document_id = ? AND epoch = ? AND text = ?').get(job.row, job.epoch, text) ??
+      this.db.prepare('SELECT embedding FROM staged WHERE document_id = ? AND epoch = ? AND text_key = ?').get(job.row, job.epoch, hash(text));
+    return row ? fromBytes((row as { embedding: Uint8Array }).embedding) : null;
+  }
+
+  /** Whether the job is still worth doing: its text, settings and embeddings are all current. */
+  isCurrent(job: Job): boolean {
+    const row = this.db
+      .prepare('SELECT d.version, c.chunk_size, c.chunk_overlap FROM documents d JOIN collections c ON c.id = d.collection_id WHERE d.id = ?')
+      .get(job.row) as Pick<Job, 'version' | 'chunk_size' | 'chunk_overlap'> | undefined;
+    return (
+      row !== undefined && row.version === job.version && row.chunk_size === job.chunk_size &&
+      row.chunk_overlap === job.chunk_overlap && this.epoch === job.epoch
+    );
+  }
+
+  stage(job: Job, text: string, vector: Float32Array): void {
+    if (!this.isCurrent(job)) return;
+    this.db
+      .prepare('INSERT OR REPLACE INTO staged (document_id, text_key, embedding, epoch) VALUES (?, ?, ?, ?)')
+      .run(job.row, hash(text), toBytes(vector), job.epoch);
+  }
+
+  /** Replaces a document's old chunks with its new ones, in one step. */
+  finish(job: Job, chunks: EmbeddedChunk[]): boolean {
+    const done = this.transaction(() => {
+      if (!this.isCurrent(job)) return false;
+      this.db.prepare('DELETE FROM chunks WHERE document_id = ?').run(job.row);
+      this.insertChunks(job.row, chunks, job.epoch);
+      this.db.prepare('DELETE FROM staged WHERE document_id = ?').run(job.row);
+      this.db.prepare('UPDATE documents SET state = ?, attempts = 0 WHERE id = ?').run(READY, job.row);
+      return true;
+    });
+    if (done) this.loadDocument(job.row);
+    return done;
+  }
+
+  private insertChunks(row: number, chunks: EmbeddedChunk[], epoch: number): void {
+    const insert = this.db.prepare('INSERT INTO chunks (document_id, position, text, embedding, epoch) VALUES (?, ?, ?, ?, ?)');
+    chunks.forEach((chunk, position) => insert.run(row, position, chunk.text, toBytes(chunk.vector), epoch));
+  }
+
+  /** Gives up on a document after a few tries, so it can't hold up the rest. */
+  fail(job: Job): void {
+    this.db
+      .prepare('UPDATE documents SET attempts = attempts + 1, state = CASE WHEN attempts + 1 >= ? THEN ? ELSE state END WHERE id = ? AND version = ?')
+      .run(MAX_ATTEMPTS, FAILED, job.row, job.version);
+  }
+
+  // ── Searching ──────────────────────────────────────────────────────────────
+
+  private load(collection: number): void {
+    const documents = new Map<number, HeldDocument>();
+    const rows = this.db
+      .prepare(
+        `SELECT d.id AS row, d.doc_id, d.labels, k.id, k.embedding FROM chunks k JOIN documents d ON d.id = k.document_id
+         WHERE d.collection_id = ? AND k.epoch = ? ORDER BY d.id, k.position`,
+      )
+      .iterate(collection, this.epoch) as Iterable<unknown> as Iterable<{ row: number; doc_id: string; labels: string; id: number; embedding: Uint8Array }>;
+    for (const { row, doc_id, labels, id, embedding } of rows) {
+      let document = documents.get(row);
+      if (!document) documents.set(row, (document = { id: doc_id, labels: JSON.parse(labels) as Labels, chunks: [] }));
+      document.chunks.push({ id, vector: fromBytes(embedding) });
+    }
+    this.held.set(collection, documents);
+  }
+
+  private loadDocument(row: number): void {
+    const document = this.db.prepare('SELECT collection_id, doc_id, labels FROM documents WHERE id = ?').get(row) as { collection_id: number; doc_id: string; labels: string };
+    const chunks = this.db.prepare('SELECT id, embedding FROM chunks WHERE document_id = ? ORDER BY position').all(row) as { id: number; embedding: Uint8Array }[];
+    this.held.get(document.collection_id)!.set(row, {
+      id: document.doc_id,
+      labels: JSON.parse(document.labels) as Labels,
+      chunks: chunks.map(({ id, embedding }) => ({ id, vector: fromBytes(embedding) })),
+    });
+  }
+
+  /** The best chunk of each document in scope, closest first. */
+  nearest(collection: number, vector: Float32Array, limit: number, { filter, ids }: Scope): Hit[] {
+    const wanted = ids && new Set(ids);
+    const hits: Hit[] = [];
+    for (const document of this.held.get(collection)?.values() ?? []) {
+      if (wanted && !wanted.has(document.id)) continue;
+      if (filter && !matchesFilter(document.labels, filter)) continue;
+      let best: Hit | null = null;
+      for (const chunk of document.chunks) {
+        const score = similarity(vector, chunk.vector);
+        if (!best || score > best.score) best = { id: document.id, labels: document.labels, chunkId: chunk.id, score };
+      }
+      if (best) hits.push(best);
+    }
+    return hits.sort((a, b) => b.score - a.score).slice(0, limit);
+  }
+
+  chunkText(id: number): string {
+    return (this.db.prepare('SELECT text FROM chunks WHERE id = ?').get(id) as { text: string }).text;
+  }
+
+  /** Documents with the same text, ignoring capitals and spacing. Finds ones still waiting too. */
+  identical(collection: number, text: string, { filter, ids }: Scope): DocumentInput[] {
+    const rows = this.db.prepare('SELECT doc_id, text, labels FROM documents WHERE collection_id = ? AND match_key = ? ORDER BY id').all(collection, matchKey(text));
+    return (rows as { doc_id: string; text: string; labels: string }[])
+      .map(row => ({ id: row.doc_id, text: row.text, labels: JSON.parse(row.labels) as Labels }))
+      .filter(row => (!ids || ids.includes(row.id)) && (!filter || matchesFilter(row.labels, filter)));
+  }
+
+  // ── Export and import ──────────────────────────────────────────────────────
+
+  /** A read-only view of the data as it is now, however long the export takes. */
+  snapshot(): DatabaseSync {
+    if (this.file === ':memory:') throw new Error('Exports need a data file');
+    const db = new DatabaseSync(this.file, { readOnly: true });
+    db.exec('BEGIN');
+    db.prepare('SELECT count(*) FROM documents').get(); // SQLite fixes the view at the first read.
+    return db;
+  }
+
+  /** Starts an import, which nothing can see until `finishImport`. */
+  startImport(settings: ChunkSettings): number {
+    return this.create(null, settings);
+  }
+
+  addImported(collection: number, documents: (DocumentInput & { chunks: EmbeddedChunk[] | null })[], epoch: number): void {
+    this.transaction(() => {
+      const insert = this.db.prepare('INSERT INTO documents (collection_id, doc_id, text, match_key, labels, state) VALUES (?, ?, ?, ?, ?, ?)');
+      for (const { id, text, labels, chunks } of documents) {
+        const { lastInsertRowid } = insert.run(collection, id, text, matchKey(text), JSON.stringify(labels), chunks ? READY : NEW);
+        if (chunks) this.insertChunks(Number(lastInsertRowid), chunks, epoch);
+      }
+    });
+  }
+
+  cancelImport(collection: number): void {
+    this.db.prepare('DELETE FROM collections WHERE id = ? AND name IS NULL').run(collection);
+    this.held.delete(collection);
+  }
+
+  /** Makes an import visible, in one step. */
+  finishImport(imported: number, name: string, mode: 'merge' | 'replace' | null, epoch: number): void {
+    const target = this.find(name);
+    if (target && !mode) throw new RequestError(409, `Collection ${name} already exists. To import into it, add ?mode=merge or ?mode=replace`);
+    const final = this.transaction(() => {
+      // local-embed, or the chunk settings, may have changed while the file was being read.
+      const settings = this.db.prepare('SELECT chunk_size, chunk_overlap FROM collections WHERE id = ?').get(imported) as unknown as ChunkSettings;
+      const merging = target && mode === 'merge';
+      const outdated = merging && (settings.chunk_size !== target.chunk_size || settings.chunk_overlap !== target.chunk_overlap);
+      if (outdated || epoch !== this.epoch) {
+        this.db.prepare('UPDATE documents SET state = ? WHERE collection_id = ? AND state = ?').run(REBUILD, imported, READY);
+      }
+      if (merging) {
+        this.merge(imported, target.id);
+        this.db.prepare('DELETE FROM collections WHERE id = ?').run(imported);
+        return target.id;
+      }
+      if (target) this.db.prepare('DELETE FROM collections WHERE id = ?').run(target.id);
+      this.db.prepare('UPDATE collections SET name = ? WHERE id = ?').run(name, imported);
+      return imported;
+    });
+    this.held.delete(imported);
+    if (target) this.held.delete(target.id);
+    this.load(final);
+  }
+
+  private merge(imported: number, target: number): void {
+    const rows = this.db
+      .prepare(
+        `SELECT n.id AS row, n.text, n.labels, n.state, o.id AS old, o.text AS oldText, o.state AS oldState FROM documents n
+         JOIN documents o ON o.collection_id = ? AND o.doc_id = n.doc_id WHERE n.collection_id = ?`,
+      )
+      .all(target, imported) as { row: number; text: string; labels: string; state: number; old: number; oldText: string; oldState: number }[];
+    const drop = this.db.prepare('DELETE FROM documents WHERE id = ?');
+    const relabel = this.db.prepare('UPDATE documents SET labels = ? WHERE id = ?');
+    for (const { row, text, labels, state, old, oldText, oldState } of rows) {
+      const same = text === oldText;
+      if (state === READY && !(same && oldState === READY)) {
+        drop.run(old); // The file's version is ready to use.
+        continue;
+      }
+      // Keep the old version searchable until the new text has been embedded.
+      relabel.run(labels, old);
+      if (!same) this.replaceText(old, text);
+      drop.run(row);
+    }
+    this.db.prepare('UPDATE documents SET collection_id = ? WHERE collection_id = ?').run(target, imported);
+  }
+}

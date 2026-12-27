@@ -1,0 +1,43 @@
+# Runs local-search with a local-embed of its own.
+name: local-search
+
+services:
+  local-search:
+    image: ghcr.io/vinnyvinnyvinny/local-search:0.1.0
+    ports:
+      # Only this machine can connect, unless BIND_ADDRESS is changed.
+      - "${BIND_ADDRESS:-127.0.0.1}:${PORT:-9878}:9878"
+    volumes:
+      # Your documents. `docker compose down -v` deletes them.
+      - data:/data
+    environment:
+      - ALLOWED_HOSTS=${ALLOWED_HOSTS:-}
+      - SEARCH_SHARED_WORDS_WEIGHT=${SEARCH_SHARED_WORDS_WEIGHT:-0.15}
+      - SEARCH_MAX_REQUEST_MB=${SEARCH_MAX_REQUEST_MB:-10}
+      - SEARCH_MAX_IMPORT_MB=${SEARCH_MAX_IMPORT_MB:-1024}
+    mem_limit: ${SEARCH_MEMORY_LIMIT:-1g}
+    # Time to finish active requests before being killed.
+    stop_grace_period: 30s
+    restart: unless-stopped
+
+  local-embed:
+    # Pinned on purpose. If a new version changes embeddings, local-search makes them all again.
+    image: ghcr.io/vinnyvinnyvinny/local-embed:1.2.0
+    volumes:
+      - embed-models:/data/models
+    environment:
+      - EMBED_AUTO_DOWNLOAD=true
+      - EMBED_PREWARM=true
+    mem_limit: 4g
+    memswap_limit: 4g
+    stop_grace_period: 30s
+    restart: unless-stopped
+
+volumes:
+  data:
+  embed-models:
+
+# A fixed name, so other containers can join and call http://local-search:9878.
+networks:
+  default:
+    name: local-search
