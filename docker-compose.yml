@@ -1,9 +1,10 @@
-# Runs local-search with a local-embed of its own.
+# Runs local-search with a local-embed of its own. To use one you already have, set
+# EMBED_URL and EMBED_COPIES=0 in .env: see "Using a local-embed you already have" in the README.
 name: local-search
 
 services:
   local-search:
-    image: ghcr.io/vinnyvinnyvinny/local-search:0.1.0
+    image: ghcr.io/vinnyvinnyvinny/local-search:0.1.1
     ports:
       # Only this machine can connect, unless BIND_ADDRESS is changed.
       - "${BIND_ADDRESS:-127.0.0.1}:${PORT:-9878}:9878"
@@ -11,11 +12,15 @@ services:
       # Your documents. `docker compose down -v` deletes them.
       - data:/data
     environment:
+      - EMBED_URL=${EMBED_URL:-http://local-embed:9877}
       - ALLOWED_HOSTS=${ALLOWED_HOSTS:-}
       - SEARCH_SHARED_WORDS_WEIGHT=${SEARCH_SHARED_WORDS_WEIGHT:-0.15}
       - SEARCH_MAX_REQUEST_MB=${SEARCH_MAX_REQUEST_MB:-10}
       - SEARCH_MAX_IMPORT_MB=${SEARCH_MAX_IMPORT_MB:-1024}
     mem_limit: ${SEARCH_MEMORY_LIMIT:-1g}
+    # Lets EMBED_URL use host.docker.internal on Docker Engine too.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     # Time to finish active requests before being killed.
     stop_grace_period: 30s
     restart: unless-stopped
@@ -23,6 +28,8 @@ services:
   local-embed:
     # Pinned on purpose. If a new version changes embeddings, local-search makes them all again.
     image: ghcr.io/vinnyvinnyvinny/local-embed:1.2.0
+    # 0 leaves it out.
+    scale: ${EMBED_COPIES:-1}
     volumes:
       - embed-models:/data/models
     environment:

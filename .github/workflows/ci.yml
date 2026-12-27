@@ -33,3 +33,4 @@ jobs:
       - uses: actions/checkout@v7
       - run: docker build -t local-search:ci .
       - run: scripts/smoke-test.sh local-search:ci
+      - run: scripts/test-compose.sh local-search:ci

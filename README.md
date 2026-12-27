@@ -10,7 +10,7 @@ Search by meaning for your app, running on your own computer. Send it text, then
 In a new folder:
 
 ```bash
-curl -fO https://raw.githubusercontent.com/vinnyvinnyvinny/local-search/v0.1.0/docker-compose.yml
+curl -fO https://raw.githubusercontent.com/vinnyvinnyvinny/local-search/v0.1.1/docker-compose.yml
 docker compose up -d
 ```
 
@@ -75,7 +75,8 @@ Download [.env.example](.env.example), save it as `.env`, edit it, then run `doc
 | `BIND_ADDRESS` | `127.0.0.1` | Host address to listen on, with Docker |
 | `HOST` | `127.0.0.1` | The same, without Docker |
 | `ALLOWED_HOSTS` | none | Extra host names to accept, comma-separated |
-| `EMBED_URL` | `http://localhost:9877` | Where local-embed is, without Docker. It must be version 1.2.0 or newer |
+| `EMBED_URL` | the one that comes with it, or `http://localhost:9877` without Docker | Where local-embed is. It must be version 1.2.0 or newer |
+| `EMBED_COPIES` | `1` | `0` leaves out the local-embed that comes with it, with Docker |
 | `SEARCH_DATA_DIR` | `~/.local-search` | Where data is kept, without Docker |
 | `SEARCH_SHARED_WORDS_WEIGHT` | `0.15` | How much words in common count when a check puts matches in order, from 0 to 1. A request can set its own |
 | `SEARCH_MAX_REQUEST_MB` | `10` | Largest ordinary request |
@@ -85,6 +86,21 @@ Download [.env.example](.env.example), save it as `.env`, edit it, then run `doc
 Chunk size is set for each collection: see [API.md](API.md#put-collectionsname).
 
 Logs never contain your text, questions or document ids.
+
+## Using a local-embed you already have
+
+Before starting, put its address in `.env`, and leave out the one that comes with this:
+
+```bash
+EMBED_URL=http://host.docker.internal:9877
+EMBED_COPIES=0
+```
+
+- The address must work from inside a container, so `localhost` won't. `host.docker.internal` means this computer. With Docker Engine on Linux, local-embed also has to [listen for other containers](https://github.com/vinnyvinnyvinny/local-embed#from-another-container).
+- If you use another name for it, add that name to local-embed's `ALLOWED_HOSTS`.
+- Everything that shares it waits its turn. While local-search embeds a lot of text, other apps' requests take longer.
+
+To check, `curl http://localhost:9878/health` should say `"model_ready": true`.
 
 ## Reaching it from another container
 
@@ -108,6 +124,7 @@ The tests use a stand-in for local-embed. To test an image with a real one:
 ```bash
 docker build -t local-search:dev .
 scripts/smoke-test.sh local-search:dev
+scripts/test-compose.sh local-search:dev
 ```
 
 To run your changes beside an installed copy, on port 9978:
@@ -121,7 +138,7 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build
 ### Releasing
 
 1. Set the new version in `package.json`, `docker-compose.yml` and the README's download link, and describe it in `CHANGELOG.md`.
-2. Once that is on `main` and its checks pass, push a matching tag such as `v0.1.1`.
+2. Once that is on `main` and its checks pass, push a matching tag such as `v0.1.2`.
 
 GitHub then tests the image on Intel/AMD and ARM, and publishes it only if both pass.
 

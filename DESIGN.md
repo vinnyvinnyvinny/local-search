@@ -165,7 +165,7 @@ I suggest describing it as suitable for up to about 10,000 chunks on a laptop, a
 - **Browser page:** like the other services, it has one for trying it out.
 - **Built like the others:** TypeScript, Fastify and Vitest, with the same access rules, and logs that never contain document text or questions.
 - **Address:** `http://local-search:9878`. Port 9878 is free between local-embed and local-speak.
-- **Setup:** `search/compose.yaml` includes local-embed, so an app adds one `include` line.
+- **Setup:** `search/compose.yaml` includes local-embed, so an app adds one `include` line. It can use a local-embed that is already running instead.
 - **Backups matter more here.** The other services mostly keep models that can be downloaded again. This one holds an app's data, and `docker compose down -v` would delete it. The README must say so clearly, and show how to back up with an export.
 
 ## Testing it on real data
