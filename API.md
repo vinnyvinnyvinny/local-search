@@ -7,11 +7,12 @@ Bodies are JSON. Errors look like `{ "error": "What went wrong" }`. Misspelt fie
 | Status | Meaning |
 |---|---|
 | `400` | Something in the request is wrong |
+| `401` | The service has an `API_KEY`, and the request didn't send it. Every request except `GET /` and `GET /health` needs it, as `Authorization: Bearer YOUR_KEY` |
 | `403` | The `Host` or `Origin` isn't allowed: see `ALLOWED_HOSTS` |
 | `404` | No such collection or document |
 | `409` | The collection already exists, or another import is running |
 | `413` | The request is too large |
-| `503` | local-embed can't be reached, or has no model yet. Try again later |
+| `503` | local-embed can't be reached, refused the key, or has no model yet. Try again later |
 
 ## Collections
 
@@ -153,7 +154,7 @@ Send an exported file as the body. The name doesn't have to be the one it was ex
 ## GET /health
 
 ```json
-{ "status": "ok", "version": "0.2.0", "model_ready": true, "waiting": 0 }
+{ "status": "ok", "version": "0.3.0", "model_ready": true, "waiting": 0 }
 ```
 
 `model_ready` says whether local-embed can be used. `waiting` counts documents to be embedded in all collections. `status` is `ok` either way.

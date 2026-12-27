@@ -43,11 +43,12 @@ const EMBED_TIMEOUT_MS = 5 * 60_000; // Loading the model can take a while on a 
 
 /** Error messages here must never include the text being embedded. */
 export class EmbedClient implements Embedder {
-  constructor(private readonly url: string) {}
+  constructor(private readonly url: string, private readonly key: string | null = null) {}
 
   private async request(path: string, timeout: number, init?: RequestInit): Promise<{ status: number; body: any }> {
     try {
-      const response = await fetch(this.url + path, { ...init, signal: AbortSignal.timeout(timeout) });
+      const headers = { ...init?.headers, ...(this.key && { authorization: `Bearer ${this.key}` }) };
+      const response = await fetch(this.url + path, { ...init, headers, signal: AbortSignal.timeout(timeout) });
       return { status: response.status, body: await response.json() };
     } catch (err) {
       const reason = err instanceof Error && err.name === 'TimeoutError' ? 'took too long to answer' : "can't be reached";
@@ -55,11 +56,18 @@ export class EmbedClient implements Embedder {
     }
   }
 
+  /** Waiting is better than failing documents, because putting the key right makes them work. */
+  private refused(): EmbedUnavailable {
+    return new EmbedUnavailable(`local-embed at ${this.url} ${this.key ? 'refused the API key' : 'needs an API key'}. Set EMBED_API_KEY to its API_KEY`);
+  }
+
   async status(): Promise<EmbedStatus> {
     const { status, body } = await this.request('/health', STATUS_TIMEOUT_MS);
     if (status !== 200 || typeof body?.version !== 'string') {
       throw new EmbedUnavailable(`local-embed at ${this.url} answered ${status}. If that is a refusal, add this address to its ALLOWED_HOSTS`);
     }
+    // /health needs no key, so ask for something that does.
+    if ((await this.request('/v1/models', STATUS_TIMEOUT_MS)).status === 401) throw this.refused();
     return { version: body.version, ready: body.model_ready !== false };
   }
 
@@ -69,6 +77,7 @@ export class EmbedClient implements Embedder {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ input: text, task, encoding_format: 'base64' }),
     });
+    if (status === 401) throw this.refused();
     if (status === 503) throw new EmbedUnavailable('local-embed has not finished downloading its model');
     if (body?.error?.code === 'text_too_long') throw new TextTooLong('Text is too long for local-embed');
     const encoded = body?.data?.[0]?.embedding;

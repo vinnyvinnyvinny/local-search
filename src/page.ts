@@ -1,3 +1,5 @@
+import { KEY_FORM } from './key.js';
+
 /** The page for trying the service in a browser. */
 export const PAGE = String.raw`<!DOCTYPE html>
 <html lang="en">
@@ -57,7 +59,7 @@ textarea::placeholder,input::placeholder{color:var(--text-muted)}
 [hidden]{display:none!important}
 </style>
 </head>
-<body>
+<body>${KEY_FORM}
 <div class="wrap">
   <header>
     <div><div class="dot" id="dot"></div><h1>Local Search Service</h1></div>
@@ -149,7 +151,7 @@ async function refresh() {
     showCollections();
   } catch {
     $('dot').className = 'dot err';
-    $('status').textContent = 'Offline';
+    $('status').textContent = $('keyForm').hidden ? 'Offline' : 'Locked';
   }
 }
 
@@ -208,6 +210,26 @@ function showResults(name, answer) {
 }
 
 $('collection').onchange = () => { showCollections(); $('results').replaceChildren(); };
+
+// A plain link can't send the API key, so with one, the page fetches the file itself.
+$('export').onclick = async event => {
+  if (!sessionStorage.getItem('apiKey')) return;
+  event.preventDefault();
+  const name = $('collection').value;
+  say($('importResult'), 'Exporting…');
+  try {
+    const response = await fetch(at(name) + '/export');
+    if (!response.ok) throw new Error((await response.json()).error);
+    const link = make('a');
+    link.href = URL.createObjectURL(await response.blob());
+    link.download = name + '.jsonl';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
+    say($('importResult'), 'Exported.');
+  } catch (err) {
+    say($('importResult'), err.message, true);
+  }
+};
 
 $('mode').onchange = () => { $('containsBox').hidden = $('mode').value === 'check'; };
 

@@ -10,7 +10,7 @@ Search by meaning, and by exact names and words, for your app. It runs on your o
 In a new folder:
 
 ```bash
-curl -fO https://raw.githubusercontent.com/vinnyvinnyvinny/local-search/v0.2.0/docker-compose.yml
+curl -fO https://raw.githubusercontent.com/vinnyvinnyvinny/local-search/v0.3.0/docker-compose.yml
 docker compose up -d
 ```
 
@@ -47,7 +47,7 @@ Every request is described in [API.md](API.md).
 - **Scores have no fixed meaning.** What counts as a good match depends on your text, so try some real questions before choosing a cut-off.
 - **Matching words move results up,** which helps with names, codes and part numbers. To get only documents that have one, add `"contains": ["87-AX2"]` to a search. Spelling mistakes and parts of words don't match.
 - **Long documents are searched in parts.** If a name is only at the start, later parts don't count as mentioning it.
-- **Filters are not a security barrier,** and there is no login. Anyone who can reach the service can read everything in it.
+- **Filters are not a security barrier,** and nor are collections. Anyone who can reach the service can read everything in it, unless you [set an API key](#api-key). Then anyone with the key can.
 
 ### "Do I already have this?"
 
@@ -76,6 +76,8 @@ Download [.env.example](.env.example), save it as `.env`, edit it, then run `doc
 | `BIND_ADDRESS` | `127.0.0.1` | Host address to listen on, with Docker |
 | `HOST` | `127.0.0.1` | The same, without Docker |
 | `ALLOWED_HOSTS` | none | Extra host names to accept, comma-separated |
+| `API_KEY` | none | A key that every request must send. See [API key](#api-key) |
+| `EMBED_API_KEY` | none | The key for local-embed, if it has one |
 | `EMBED_URL` | the one that comes with it, or `http://localhost:9877` without Docker | Where local-embed is. It must be version 1.2.0 or newer |
 | `EMBED_COPIES` | `1` | `0` leaves out the local-embed that comes with it, with Docker |
 | `SEARCH_DATA_DIR` | `~/.local-search` | Where data is kept, without Docker |
@@ -89,6 +91,28 @@ Chunk size is set for each collection: see [API.md](API.md#put-collectionsname).
 
 Logs never contain your text, questions or document ids.
 
+## API key
+
+By default only this computer can connect, and no key is needed. To let in only apps that know a key, make one:
+
+```bash
+openssl rand -hex 32
+```
+
+Put it in `.env` as `API_KEY=...` and run `docker compose up -d`. Then send it with every request:
+
+```bash
+curl http://localhost:9878/collections -H "Authorization: Bearer YOUR_KEY"
+```
+
+The browser page asks for it, and forgets it when you close the tab. To check that it is on, the same command without the header should answer `401`.
+
+- `GET /health` and the page itself stay open, so that Docker and apps can see the service is running. Neither shows your data or the key.
+- There is one key for everything: whoever has it can read, change and delete every collection.
+- **The key isn't encrypted on its way,** and nor is anything else. Beyond this computer, use a network you trust, or put a proxy with HTTPS in front.
+
+The local-embed that comes with this can only be reached from the `local-search` network. To give it a key too, set `EMBED_API_KEY`.
+
 ## Using a local-embed you already have
 
 Before starting, put its address in `.env`, and leave out the one that comes with this:
@@ -100,6 +124,7 @@ EMBED_COPIES=0
 
 - The address must work from inside a container, so `localhost` won't. `host.docker.internal` means this computer. With Docker Engine on Linux, local-embed also has to [listen for other containers](https://github.com/vinnyvinnyvinny/local-embed#from-another-container).
 - If you use another name for it, add that name to local-embed's `ALLOWED_HOSTS`.
+- If it has an `API_KEY`, set `EMBED_API_KEY` to the same key. Until they match, text waits to be embedded, and the log says why.
 - Everything that shares it waits its turn. While local-search embeds a lot of text, other apps' requests take longer.
 
 To check, `curl http://localhost:9878/health` should say `"model_ready": true`.

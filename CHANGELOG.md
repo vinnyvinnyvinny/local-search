@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0
+
+- An optional API key. Set `API_KEY`, and every request except `GET /health` and the browser page must send it, as `Authorization: Bearer YOUR_KEY`. The page asks for it. With Docker, download the new `docker-compose.yml`: older ones don't pass the key on, so the service would stay open.
+- `EMBED_API_KEY` is the key for local-embed, if it has one.
+- `docker-compose.yml` now starts local-embed 1.3.0, which makes the same embeddings.
+
 ## 0.2.0
 
 - Searches count matching words as well as meaning, so names, codes and part numbers are found far more often. **This changes the order of results.** `score` means the same as before, but the first result no longer always has the highest. For the old order, set `SEARCH_WORDS_WEIGHT=0`, or `words_weight` in a request.

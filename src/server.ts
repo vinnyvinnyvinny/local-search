@@ -9,6 +9,7 @@ import { refusalReason } from './access.js';
 import { loadConfig, type Config } from './config.js';
 import { EmbedClient, type Embedder } from './embed-client.js';
 import { RequestError } from './errors.js';
+import { keyRefusal } from './key.js';
 import { PAGE } from './page.js';
 import { invalid, readDocuments, readCheck, readName, readSearch, readSettings } from './input.js';
 import { Store, type Collection, type Hit } from './store.js';
@@ -40,7 +41,7 @@ export interface Options extends Partial<Config> {
 
 export async function buildServer({ embedder: givenEmbedder, waitMs = WAIT_MS, ...overrides }: Options = {}): Promise<FastifyInstance> {
   const config: Config = { ...loadConfig(), ...overrides };
-  const embedder = givenEmbedder ?? new EmbedClient(config.embedUrl);
+  const embedder = givenEmbedder ?? new EmbedClient(config.embedUrl, config.embedApiKey);
   const store = new Store(join(config.dataDir, 'local-search.db'));
   const worker = new Worker(store, embedder);
   // Left by an import that was interrupted.
@@ -49,9 +50,14 @@ export async function buildServer({ embedder: givenEmbedder, waitMs = WAIT_MS, .
   }
   const server = Fastify({ logger: false, bodyLimit: config.maxRequestMb * MB });
 
-  server.addHook('onRequest', async request => {
+  server.addHook('onRequest', async (request, reply) => {
     const reason = refusalReason(request.headers.host, request.headers.origin, config.allowedHosts);
     if (reason) throw new RequestError(403, reason);
+    const needsKey = keyRefusal(config.apiKey, request.routeOptions.url, request.headers.authorization);
+    if (needsKey) {
+      reply.header('www-authenticate', 'Bearer');
+      throw new RequestError(401, needsKey);
+    }
   });
 
   server.setErrorHandler((err: FastifyError | RequestError, _request, reply) => {

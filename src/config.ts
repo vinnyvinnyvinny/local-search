@@ -1,12 +1,17 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { readKey } from './key.js';
 
 export interface Config {
   port: number;
   host: string;
   dataDir: string;
   embedUrl: string;
+  /** The key to send to local-embed, if it needs one. */
+  embedApiKey: string | null;
   allowedHosts: string[];
+  /** If set, every request except for the page and /health needs it. */
+  apiKey: string | null;
   /** Largest ordinary request, in MB. */
   maxRequestMb: number;
   /** Largest file accepted by an import, in MB. */
@@ -51,6 +56,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     host: env['HOST'] || '127.0.0.1',
     dataDir: env['SEARCH_DATA_DIR'] || join(homedir(), '.local-search'),
     embedUrl: webAddress(env, 'EMBED_URL', 'http://localhost:9877'),
+    embedApiKey: readKey('EMBED_API_KEY', env['EMBED_API_KEY']),
+    apiKey: readKey('API_KEY', env['API_KEY']),
     allowedHosts: (env['ALLOWED_HOSTS'] ?? '').split(',').map(h => h.trim()).filter(Boolean),
     maxRequestMb: wholeNumber(env, 'SEARCH_MAX_REQUEST_MB', 10, 1024),
     maxImportMb: wholeNumber(env, 'SEARCH_MAX_IMPORT_MB', 1024),
