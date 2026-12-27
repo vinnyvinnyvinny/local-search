@@ -24,18 +24,19 @@ compose up -d --wait
 [ "$(compose ps --services | sort | xargs)" = "local-embed local-search" ]
 compose down -v -t 5
 
-echo "== With EMBED_URL and EMBED_COPIES=0, it uses one that is already running"
-export EMBED_URL=http://my-embed:9877 EMBED_COPIES=0
+echo "== With EMBED_URL and EMBED_COPIES=0, it uses one that is already running, each with a key"
+export EMBED_URL=http://my-embed:9877 EMBED_COPIES=0 API_KEY=search-key EMBED_API_KEY=embed-key
 compose up -d --wait
 [ "$(compose ps --services | xargs)" = local-search ]
 curl -fsS "http://localhost:$PORT/health" | jq -e '.model_ready == false' >/dev/null # Not there yet.
 image=$(grep -o 'ghcr.io/vinnyvinnyvinny/local-embed:[0-9.]*' docker-compose.yml)
-docker run -d --name "$id-embed" --network "$id" --network-alias my-embed -e ALLOWED_HOSTS=my-embed -e EMBED_AUTO_DOWNLOAD=true "$image" >/dev/null
+docker run -d --name "$id-embed" --network "$id" --network-alias my-embed -e ALLOWED_HOSTS=my-embed -e API_KEY=embed-key -e EMBED_AUTO_DOWNLOAD=true "$image" >/dev/null
 for _ in $(seq 300); do
   curl -fsS "http://localhost:$PORT/health" | jq -e .model_ready >/dev/null && break
   sleep 1
 done
-curl -fsS -X PUT "http://localhost:$PORT/collections/notes/documents" -H 'content-type: application/json' \
+curl -fsS -X PUT "http://localhost:$PORT/collections/notes/documents" -H 'content-type: application/json' -H 'authorization: Bearer search-key' \
   -d '{"wait": true, "documents": [{"id": "a", "text": "Hello"}]}' | jq -e .searchable >/dev/null
+[ "$(curl -s -o /dev/null -w '%{http_code}' "http://localhost:$PORT/collections")" = 401 ]
 
 echo "Compose test passed: $1"

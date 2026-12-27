@@ -39,6 +39,23 @@ describe('EmbedClient', () => {
     await expect((await answering(403, { error: 'Host not allowed' })).client.status()).rejects.toThrow('ALLOWED_HOSTS');
     await expect(new EmbedClient('http://127.0.0.1:1').status()).rejects.toThrow(EmbedUnavailable);
   });
+
+  it('sends its key, and waits rather than fails when it is refused', async () => {
+    const asked: (string | undefined)[] = [];
+    http = createServer((request, response) => {
+      asked.push(request.headers.authorization);
+      const allowed = request.url === '/health' || request.headers.authorization === 'Bearer right';
+      response.writeHead(allowed ? 200 : 401, { 'content-type': 'application/json' }).end(JSON.stringify({ version: '1', model_ready: true }));
+    });
+    await new Promise<void>(resolve => http!.listen(0, '127.0.0.1', resolve));
+    const url = `http://127.0.0.1:${(http.address() as AddressInfo).port}`;
+
+    expect(await new EmbedClient(url, 'right').status()).toEqual({ version: '1', ready: true });
+    expect(asked).toEqual(['Bearer right', 'Bearer right']);
+    await expect(new EmbedClient(url).status()).rejects.toThrow('needs an API key');
+    await expect(new EmbedClient(url, 'wrong').status()).rejects.toThrow('refused the API key');
+    await expect(new EmbedClient(url, 'wrong').embed('x', 'search_query')).rejects.toThrow(EmbedUnavailable);
+  });
 });
 
 describe('loadConfig', () => {
@@ -51,6 +68,8 @@ describe('loadConfig', () => {
     expect(loadConfig({}).wordsWeight).toBe(0.2);
     expect(loadConfig({ SEARCH_WORDS_WEIGHT: '0' }).wordsWeight).toBe(0);
     expect(() => loadConfig({ SEARCH_WORDS_WEIGHT: '2' })).toThrow('SEARCH_WORDS_WEIGHT');
+    expect(loadConfig({ API_KEY: '', EMBED_API_KEY: 'k' })).toMatchObject({ apiKey: null, embedApiKey: 'k' });
+    expect(() => loadConfig({ API_KEY: 'two words' })).toThrow('API_KEY');
     expect(() => loadConfig({ PORT: 'x' })).toThrow('PORT');
     expect(() => loadConfig({ EMBED_URL: 'local-embed:9877' })).toThrow('EMBED_URL');
   });
