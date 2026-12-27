@@ -144,12 +144,14 @@ export async function buildServer({ embedder: givenEmbedder, waitMs = WAIT_MS, .
   // ── Searching ─────────────────────────────────────────────────────────────
 
   server.post<Named>('/collections/:name/search', async request => {
-    const { text, limit, scope } = readSearch(request.body);
+    const { text, limit, scope, weight } = readSearch(request.body, config.wordsWeight);
     store.get(request.params.name);
     await worker.check();
     const { vector } = await embedder.embed(text, 'search_query');
     const collection = store.get(request.params.name); // It may have been deleted meanwhile.
-    const results = store.nearest(collection.id, vector, limit, scope).map(({ id, labels, chunkId, score }) => ({ id, chunk: store.chunkText(chunkId), score: round(score), labels }));
+    const results = store
+      .nearest(collection.id, vector, limit, scope, { text, weight })
+      .map(({ id, labels, chunkId, score, words: share }) => ({ id, chunk: store.chunkText(chunkId), score: round(score), words: round(share), labels }));
     return { complete: isComplete(collection), results };
   });
 

@@ -82,20 +82,29 @@ Answers `204`. Encode special characters in the id, as in any web address.
 ### POST /collections/:name/search
 
 ```json
-{ "query": "When do I put the rubbish out?", "filter": { "area": "home" }, "ids": ["bins", "boiler"], "limit": 5 }
+{ "query": "When do I put the rubbish out?", "filter": { "area": "home" }, "ids": ["bins", "boiler"], "contains": ["Tuesday"], "words_weight": 0.2, "limit": 5 }
 ```
 
 - `filter` (optional): every label given must match. In lists, one item in common is enough.
 - `ids` (optional): look only at these documents.
+- `contains` (optional): up to 20 exact names or phrases. A document must have all of them, each within one chunk.
+- `words_weight` (optional): how much matching words count, from 0 to 1. 0 goes by meaning alone. The default is the service's `SEARCH_WORDS_WEIGHT` setting, or 0.2 if that isn't set.
 - `limit` (optional): 1 to 100. The default is 5.
 
 ```json
 { "complete": true, "results": [
-  { "id": "bins", "chunk": "Bins go out on Tuesday evening.", "score": 0.7812, "labels": { "area": "home", "tags": ["weekly"] } }
+  { "id": "bins", "chunk": "Bins go out on Tuesday evening.", "score": 0.7812, "words": 0.1034, "labels": { "area": "home", "tags": ["weekly"] } }
 ] }
 ```
 
-Each document appears once, with its best chunk, closest first. `complete` is `false` while the collection has documents that are waiting or failed.
+- `score`: how close the meaning is.
+- `words`: how much of the question's wording the chunk has, from 0 to 1. Words that few chunks have count for more.
+
+Each document appears once, with its best chunk. Results are in order of `score + words_weight × words²`, so the first doesn't always have the highest `score`.
+
+Matching ignores capitals and accents, and only finds whole words: `zoe` finds `Zoë`, but `bin` doesn't find `bins`. Punctuation separates words, so in `contains`, `87-AX2` means `87` followed by `AX2`. Chinese, Japanese and Thai are written without spaces, so words in them are rarely matched. Only the first 100 different words of a question count.
+
+`complete` is `false` while the collection has documents that are waiting or failed.
 
 ### POST /collections/:name/check
 
@@ -144,7 +153,7 @@ Send an exported file as the body. The name doesn't have to be the one it was ex
 ## GET /health
 
 ```json
-{ "status": "ok", "version": "0.1.1", "model_ready": true, "waiting": 0 }
+{ "status": "ok", "version": "0.2.0", "model_ready": true, "waiting": 0 }
 ```
 
 `model_ready` says whether local-embed can be used. `waiting` counts documents to be embedded in all collections. `status` is `ok` either way.

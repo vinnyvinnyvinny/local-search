@@ -13,6 +13,8 @@ export interface Config {
   maxImportMb: number;
   /** How much words in common count when a check puts matches in order, from 0 to 1. */
   sharedWordsWeight: number;
+  /** How much matching words count when a search puts results in order, from 0 to 1. */
+  wordsWeight: number;
 }
 
 function wholeNumber(env: NodeJS.ProcessEnv, name: string, fallback: number, max = Number.MAX_SAFE_INTEGER): number {
@@ -53,5 +55,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     maxRequestMb: wholeNumber(env, 'SEARCH_MAX_REQUEST_MB', 10, 1024),
     maxImportMb: wholeNumber(env, 'SEARCH_MAX_IMPORT_MB', 1024),
     sharedWordsWeight: fraction(env, 'SEARCH_SHARED_WORDS_WEIGHT', 0.15),
+    wordsWeight: fraction(env, 'SEARCH_WORDS_WEIGHT', 0.2),
   };
 }

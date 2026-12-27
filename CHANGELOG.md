@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.0
+
+- Searches count matching words as well as meaning, so names, codes and part numbers are found far more often. **This changes the order of results.** `score` means the same as before, but the first result no longer always has the highest. For the old order, set `SEARCH_WORDS_WEIGHT=0`, or `words_weight` in a request.
+- `contains` limits a search to documents with an exact name or phrase.
+- Results have a new number, `words`.
+
+Stored text isn't embedded again. **Data opened by this version can't be opened by 0.1,** so export your collections first if you may want to go back.
+
 ## 0.1.1
 
 - With Docker, it can use a local-embed you already have, instead of starting its own: set `EMBED_URL` and `EMBED_COPIES=0`. Download the new `docker-compose.yml` to use this.

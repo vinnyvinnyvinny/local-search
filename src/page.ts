@@ -91,6 +91,7 @@ textarea::placeholder,input::placeholder{color:var(--text-muted)}
             <option value="search">The best matches</option>
             <option value="check">Something already recorded</option>
           </select></div>
+        <div class="grow" id="containsBox"><label for="contains">Must contain (optional)</label><input id="contains" placeholder="An exact name or phrase" autocomplete="off"></div>
         <button class="btn" id="searchButton">Search</button>
       </div>
     </form>
@@ -194,6 +195,7 @@ function showResults(name, answer) {
     head.append(make('span', '', hit.id), remove);
     const details = [hit.exact ? 'Same text' : 'Score ' + hit.score.toFixed(2)];
     if (hit.shared_words !== undefined && !hit.exact) details.push(Math.round(hit.shared_words * 100) + '% of words shared');
+    if (hit.words !== undefined) details.push(Math.round(hit.words * 100) + '% of the wording');
     for (const [label, value] of Object.entries(hit.labels)) details.push(label + ': ' + [].concat(value).join(', '));
     const bar = make('div', 'bar');
     const fill = make('div');
@@ -207,6 +209,8 @@ function showResults(name, answer) {
 
 $('collection').onchange = () => { showCollections(); $('results').replaceChildren(); };
 
+$('mode').onchange = () => { $('containsBox').hidden = $('mode').value === 'check'; };
+
 $('searchForm').onsubmit = async event => {
   event.preventDefault();
   const text = $('query').value.trim();
@@ -214,10 +218,12 @@ $('searchForm').onsubmit = async event => {
   if (!text) return $('query').focus();
   if (!name) return $('results').replaceChildren(make('p', 'muted', 'Add some text first.'));
   const mode = $('mode').value;
+  const phrase = $('contains').value.trim();
+  const body = mode === 'check' ? { text } : { query: text, ...(phrase && { contains: [phrase] }) };
   $('searchButton').disabled = true;
   $('searchButton').textContent = 'Searching…';
   try {
-    showResults(name, await call('POST', at(name) + '/' + mode, JSON.stringify(mode === 'check' ? { text } : { query: text })));
+    showResults(name, await call('POST', at(name) + '/' + mode, JSON.stringify(body)));
   } catch (err) {
     $('results').replaceChildren(make('p', 'error', err.message));
   } finally {

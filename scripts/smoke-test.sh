@@ -34,6 +34,7 @@ json PUT /collections/notes/documents '{"wait": true, "documents": [
 
 ask='{"query": "When do I need to put the rubbish out?"}'
 json POST /collections/notes/search "$ask" | jq -e '.complete and .results[0].id == "bins"' >/dev/null
+json POST /collections/notes/search '{"query": "home", "contains": ["local engineer"]}' | jq -e '[.results[].id] == ["boiler"]' >/dev/null
 json POST /collections/notes/check '{"text": "The spare key is hidden under a flowerpot"}' | jq -e '.matches[0].id == "key"' >/dev/null
 json GET /collections/notes/export | curl -fsS "$url/collections/copy/import" -H 'content-type: application/x-ndjson' --data-binary @- \
   | jq -e '.embeddings == "reused" and .documents == 3' >/dev/null

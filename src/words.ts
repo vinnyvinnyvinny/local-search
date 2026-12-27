@@ -11,6 +11,11 @@ export function words(text: string): Set<string> {
   return new Set((text.toLowerCase().match(/[\p{L}\p{N}]{2,}/gu) ?? []).filter(word => !COMMON.has(word)));
 }
 
+/** The words of a text to look up in the word index, which ignores capitals and accents itself. */
+export function indexWords(text: string): string[] {
+  return (text.toLowerCase().match(/[\p{L}\p{N}\p{M}]+/gu) ?? []).filter(word => /[\p{L}\p{N}]/u.test(word));
+}
+
 /** How many words two texts share, from 0 to 1, as a part of the shorter one. */
 export function sharedWords(a: Set<string>, b: Set<string>): number {
   let shared = 0;

@@ -1,10 +1,12 @@
 import { DEFAULT_CHUNKS, MAX_CHUNK_SIZE, MIN_CHUNK_SIZE, type ChunkSettings } from './chunker.js';
 import { RequestError } from './errors.js';
 import type { DocumentInput, Labels, LabelValue, Scope } from './store.js';
+import { indexWords } from './words.js';
 
 const MAX_ID_LENGTH = 512;
 const MAX_LIMIT = 100;
 const DEFAULT_LIMIT = 5;
+const MAX_PHRASES = 20;
 
 type Fields = Record<string, unknown>;
 
@@ -83,12 +85,28 @@ export interface Query {
   scope: Scope;
 }
 
-export const readSearch = (body: unknown): Query => readQuery(readFields(body, 'The request'), 'query');
+function readWeight(weight: unknown, name: string): number {
+  if (typeof weight !== 'number' || !(weight >= 0 && weight <= 1)) throw invalid(`${name} must be a number from 0 to 1`);
+  return weight;
+}
+
+export function readSearch(body: unknown, defaultWeight: number): Query & { weight: number } {
+  const { words_weight = defaultWeight, contains, ...fields } = readFields(body, 'The request');
+  const weight = readWeight(words_weight, 'words_weight');
+  const query = readQuery(fields, 'query', ['words_weight', 'contains']);
+  if (contains === undefined) return { ...query, weight };
+  if (!Array.isArray(contains) || contains.length === 0 || contains.length > MAX_PHRASES) {
+    throw invalid(`contains must be a list of 1 to ${MAX_PHRASES} names or phrases`);
+  }
+  if (!contains.every(phrase => typeof phrase === 'string' && indexWords(phrase).length > 0)) {
+    throw invalid('Everything in contains must be text with at least one letter or number');
+  }
+  return { ...query, weight, scope: { ...query.scope, contains: contains as string[] } };
+}
 
 export function readCheck(body: unknown, defaultWeight: number): Query & { weight: number } {
   const { shared_words_weight: weight = defaultWeight, ...fields } = readFields(body, 'The request');
-  if (typeof weight !== 'number' || !(weight >= 0 && weight <= 1)) throw invalid('shared_words_weight must be a number from 0 to 1');
-  return { ...readQuery(fields, 'text', ['shared_words_weight']), weight };
+  return { ...readQuery(fields, 'text', ['shared_words_weight']), weight: readWeight(weight, 'shared_words_weight') };
 }
 
 function readQuery(fields: Fields, textField: 'query' | 'text', others: string[] = []): Query {

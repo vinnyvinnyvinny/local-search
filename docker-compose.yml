@@ -4,7 +4,7 @@ name: local-search
 
 services:
   local-search:
-    image: ghcr.io/vinnyvinnyvinny/local-search:0.1.1
+    image: ghcr.io/vinnyvinnyvinny/local-search:0.2.0
     ports:
       # Only this machine can connect, unless BIND_ADDRESS is changed.
       - "${BIND_ADDRESS:-127.0.0.1}:${PORT:-9878}:9878"
@@ -14,6 +14,7 @@ services:
     environment:
       - EMBED_URL=${EMBED_URL:-http://local-embed:9877}
       - ALLOWED_HOSTS=${ALLOWED_HOSTS:-}
+      - SEARCH_WORDS_WEIGHT=${SEARCH_WORDS_WEIGHT:-}
       - SEARCH_SHARED_WORDS_WEIGHT=${SEARCH_SHARED_WORDS_WEIGHT:-0.15}
       - SEARCH_MAX_REQUEST_MB=${SEARCH_MAX_REQUEST_MB:-10}
       - SEARCH_MAX_IMPORT_MB=${SEARCH_MAX_IMPORT_MB:-1024}
