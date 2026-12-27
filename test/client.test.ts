@@ -48,6 +48,9 @@ describe('loadConfig', () => {
     expect(loadConfig({}).sharedWordsWeight).toBe(0.15);
     expect(loadConfig({ SEARCH_SHARED_WORDS_WEIGHT: '0' }).sharedWordsWeight).toBe(0);
     for (const value of ['-0.1', '2', 'x', ' ']) expect(() => loadConfig({ SEARCH_SHARED_WORDS_WEIGHT: value })).toThrow('SEARCH_SHARED_WORDS_WEIGHT');
+    expect(loadConfig({}).wordsWeight).toBe(0.2);
+    expect(loadConfig({ SEARCH_WORDS_WEIGHT: '0' }).wordsWeight).toBe(0);
+    expect(() => loadConfig({ SEARCH_WORDS_WEIGHT: '2' })).toThrow('SEARCH_WORDS_WEIGHT');
     expect(() => loadConfig({ PORT: 'x' })).toThrow('PORT');
     expect(() => loadConfig({ EMBED_URL: 'local-embed:9877' })).toThrow('EMBED_URL');
   });

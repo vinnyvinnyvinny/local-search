@@ -1,6 +1,6 @@
 # local-search
 
-Search by meaning for your app, running on your own computer. Send it text, then ask questions in plain language. It uses [local-embed](https://github.com/vinnyvinnyvinny/local-embed) to understand meaning, and keeps everything in one file.
+Search by meaning, and by exact names and words, for your app. It runs on your own computer. Send it text, then ask questions in plain language. It uses [local-embed](https://github.com/vinnyvinnyvinny/local-embed) to understand meaning, and keeps everything in one file.
 
 **Port:** 9878
 **Requires:** Docker
@@ -10,7 +10,7 @@ Search by meaning for your app, running on your own computer. Send it text, then
 In a new folder:
 
 ```bash
-curl -fO https://raw.githubusercontent.com/vinnyvinnyvinny/local-search/v0.1.1/docker-compose.yml
+curl -fO https://raw.githubusercontent.com/vinnyvinnyvinny/local-search/v0.2.0/docker-compose.yml
 docker compose up -d
 ```
 
@@ -45,7 +45,8 @@ Every request is described in [API.md](API.md).
 
 - **Adding is quick, but embedding is not.** Text is saved at once, and becomes searchable when it has been embedded in the background. On a small laptop, allow one or two seconds for each 1,000 characters. Until then, answers say `"complete": false`.
 - **Scores have no fixed meaning.** What counts as a good match depends on your text, so try some real questions before choosing a cut-off.
-- **It searches by meaning, not by exact words.** It can miss names, codes and part numbers.
+- **Matching words move results up,** which helps with names, codes and part numbers. To get only documents that have one, add `"contains": ["87-AX2"]` to a search. Spelling mistakes and parts of words don't match.
+- **Long documents are searched in parts.** If a name is only at the start, later parts don't count as mentioning it.
 - **Filters are not a security barrier,** and there is no login. Anyone who can reach the service can read everything in it.
 
 ### "Do I already have this?"
@@ -78,6 +79,7 @@ Download [.env.example](.env.example), save it as `.env`, edit it, then run `doc
 | `EMBED_URL` | the one that comes with it, or `http://localhost:9877` without Docker | Where local-embed is. It must be version 1.2.0 or newer |
 | `EMBED_COPIES` | `1` | `0` leaves out the local-embed that comes with it, with Docker |
 | `SEARCH_DATA_DIR` | `~/.local-search` | Where data is kept, without Docker |
+| `SEARCH_WORDS_WEIGHT` | `0.2` | How much matching words count when a search puts results in order, from 0 (meaning alone) to 1. A request can set its own |
 | `SEARCH_SHARED_WORDS_WEIGHT` | `0.15` | How much words in common count when a check puts matches in order, from 0 to 1. A request can set its own |
 | `SEARCH_MAX_REQUEST_MB` | `10` | Largest ordinary request |
 | `SEARCH_MAX_IMPORT_MB` | `1024` | Largest file to import |
@@ -133,12 +135,12 @@ To run your changes beside an installed copy, on port 9978:
 docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build
 ```
 
-[DESIGN.md](DESIGN.md) explains how it works.
+[DESIGN.md](DESIGN.md) explains how it works, and [DESIGN-words.md](DESIGN-words.md) how words are matched.
 
 ### Releasing
 
 1. Set the new version in `package.json`, `docker-compose.yml` and the README's download link, and describe it in `CHANGELOG.md`.
-2. Once that is on `main` and its checks pass, push a matching tag such as `v0.1.2`.
+2. Once that is on `main` and its checks pass, push a matching tag such as `v0.2.1`.
 
 GitHub then tests the image on Intel/AMD and ARM, and publishes it only if both pass.
 

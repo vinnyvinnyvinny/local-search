@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { DEFAULT_CHUNKS, type ChunkSettings } from './chunker.js';
 import { fromBytes, similarity, toBytes } from './embed-client.js';
 import { RequestError } from './errors.js';
+import { indexWords } from './words.js';
 
 export type LabelValue = string | number | boolean;
 export type Labels = Record<string, LabelValue | LabelValue[]>;
@@ -19,6 +20,8 @@ export interface DocumentInput {
 export interface Scope {
   filter?: Labels;
   ids?: string[];
+  /** Names or phrases that must all appear, each within one chunk. */
+  contains?: string[];
 }
 
 export interface Collection extends ChunkSettings {
@@ -31,6 +34,8 @@ export interface Hit {
   labels: Labels;
   chunkId: number;
   score: number;
+  /** How much of the question's wording the chunk has, from 0 to 1. */
+  words: number;
 }
 
 /** What a stored embedding was made with. The epoch goes up each time embeddings change. */
@@ -62,6 +67,7 @@ export const REBUILD = 2;
 export const FAILED = 3;
 
 const MAX_ATTEMPTS = 3;
+const MAX_QUERY_WORDS = 100;
 
 const SCHEMA = `
   CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -91,6 +97,21 @@ const SCHEMA = `
     text_key TEXT NOT NULL, embedding BLOB NOT NULL, epoch INTEGER NOT NULL,
     PRIMARY KEY (document_id, text_key)
   );
+`;
+
+// Which words each chunk has. The text itself stays in `chunks`, and the triggers keep the two in step,
+// including when a document or collection is deleted.
+const WORD_INDEX = `
+  CREATE VIRTUAL TABLE chunk_words USING fts5(
+    text, content='chunks', content_rowid='id', columnsize=0, tokenize="unicode61 remove_diacritics 2"
+  );
+  CREATE TRIGGER chunk_words_add AFTER INSERT ON chunks BEGIN
+    INSERT INTO chunk_words(rowid, text) VALUES (new.id, new.text);
+  END;
+  CREATE TRIGGER chunk_words_remove AFTER DELETE ON chunks BEGIN
+    INSERT INTO chunk_words(chunk_words, rowid, text) VALUES ('delete', old.id, old.text);
+  END;
+  INSERT INTO chunk_words(chunk_words) VALUES ('rebuild');
 `;
 
 const hash = (text: string): string => createHash('sha256').update(text).digest('hex');
@@ -125,9 +146,14 @@ export class Store {
     this.db = new DatabaseSync(file);
     this.db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
     const { user_version: version } = this.db.prepare('PRAGMA user_version').get() as { user_version: number };
-    if (version > 1) throw new Error('The data was made by a newer version of local-search');
+    if (version > 2) throw new Error('The data was made by a newer version of local-search');
     this.db.exec(SCHEMA);
-    this.db.exec('PRAGMA user_version = 1');
+    if (version < 2) {
+      this.transaction(() => {
+        this.db.exec(WORD_INDEX);
+        this.db.exec('PRAGMA user_version = 2');
+      });
+    }
     // Left by an import that was interrupted.
     this.db.exec('DELETE FROM collections WHERE name IS NULL');
     this.db.prepare('UPDATE documents SET state = ?, attempts = 0 WHERE state = ?').run(NEW, FAILED);
@@ -397,21 +423,50 @@ export class Store {
     });
   }
 
-  /** The best chunk of each document in scope, closest first. */
-  nearest(collection: number, vector: Float32Array, limit: number, { filter, ids }: Scope): Hit[] {
+  /** The chunks with this phrase, in every collection. */
+  private chunksWith(phrase: string): Set<number> {
+    const rows = this.db.prepare('SELECT rowid AS id FROM chunk_words WHERE chunk_words MATCH ?').all(`"${indexWords(phrase).join(' ')}"`);
+    return new Set((rows as { id: number }[]).map(row => row.id));
+  }
+
+  /** Says how much of a text's wording a chunk has, from 0 to 1. Words that few chunks have count for more. */
+  private wordShare(collection: number, text: string): (chunkId: number) => number {
+    const unique = [...new Set(indexWords(text))].slice(0, MAX_QUERY_WORDS);
+    if (unique.length === 0) return () => 0;
+    const found = unique.map(word => ({ chunks: this.chunksWith(word), uses: 0, value: 0 }));
+    let total = 0;
+    for (const document of this.held.get(collection)?.values() ?? []) {
+      total += document.chunks.length;
+      for (const { id } of document.chunks) for (const word of found) if (word.chunks.has(id)) word.uses++;
+    }
+    for (const word of found) word.value = Math.log(1 + (total - word.uses + 0.5) / (word.uses + 0.5));
+    const most = found.reduce((sum, word) => sum + word.value, 0);
+    return chunkId => found.reduce((sum, word) => (word.chunks.has(chunkId) ? sum + word.value : sum), 0) / most;
+  }
+
+  /**
+   * The best chunk of each document in scope, best first. That is by meaning, plus a bonus for words from
+   * `wording`. The bonus is squared, so that a few shared words don't outweigh meaning.
+   */
+  nearest(collection: number, vector: Float32Array, limit: number, { filter, ids, contains }: Scope, wording?: { text: string; weight: number }): Hit[] {
     const wanted = ids && new Set(ids);
+    const phrases = contains?.map(phrase => this.chunksWith(phrase));
+    const share = wording ? this.wordShare(collection, wording.text) : () => 0;
+    const weight = wording?.weight ?? 0;
+    const order = (hit: Hit): number => hit.score + weight * hit.words ** 2;
     const hits: Hit[] = [];
     for (const document of this.held.get(collection)?.values() ?? []) {
       if (wanted && !wanted.has(document.id)) continue;
       if (filter && !matchesFilter(document.labels, filter)) continue;
+      if (phrases && !phrases.every(having => document.chunks.some(chunk => having.has(chunk.id)))) continue;
       let best: Hit | null = null;
       for (const chunk of document.chunks) {
-        const score = similarity(vector, chunk.vector);
-        if (!best || score > best.score) best = { id: document.id, labels: document.labels, chunkId: chunk.id, score };
+        const hit: Hit = { id: document.id, labels: document.labels, chunkId: chunk.id, score: similarity(vector, chunk.vector), words: share(chunk.id) };
+        if (!best || order(hit) > order(best)) best = hit;
       }
       if (best) hits.push(best);
     }
-    return hits.sort((a, b) => b.score - a.score).slice(0, limit);
+    return hits.sort((a, b) => order(b) - order(a)).slice(0, limit);
   }
 
   chunkText(id: number): string {
