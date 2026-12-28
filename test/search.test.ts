@@ -45,6 +45,24 @@ describe('documents and search', () => {
     expect(await search({ ids: [] })).toEqual([]);
   });
 
+  it('says when the limit left documents out', async () => {
+    const { call } = await startService();
+    const documents = Array.from({ length: 251 }, (_, i) => ({ id: `n${i}`, text: `note ${i}`, labels: { odd: i % 2 === 1 } }));
+    await call('PUT', '/collections/notes/documents', { documents, wait: true });
+    for (const [path, text, list] of [['search', 'query', 'results'], ['check', 'text', 'matches']] as const) {
+      const ask = async (extra: object) => {
+        const { body } = await call('POST', `/collections/notes/${path}`, { [text]: 'note 7', ...extra });
+        return [body[list].length, body.more];
+      };
+      expect(await ask({})).toEqual([5, true]);
+      expect(await ask({ limit: 250 })).toEqual([250, true]);
+      expect(await ask({ limit: 251 })).toEqual([251, false]);
+      expect(await ask({ limit: 1000 })).toEqual([251, false]);
+      expect(await ask({ limit: 125, filter: { odd: true } })).toEqual([125, false]);
+      expect(await ask({ limit: 124, filter: { odd: true } })).toEqual([124, true]);
+    }
+  });
+
   it('returns each document once, with its best chunk', async () => {
     const { call } = await startService();
     const text = `${'Filler words here. '.repeat(30)}\n\nThe zebra crossed. ${'More padding text. '.repeat(30)}`;
@@ -189,7 +207,7 @@ describe('changed embeddings', () => {
     embedder.version = '2.0.0';
     embedder.flavour = 'b';
     // Old embeddings mean nothing now, so they must not be used.
-    expect((await call('POST', '/collections/notes/search', { query: 'spare key' })).body).toEqual({ complete: false, results: [] });
+    expect((await call('POST', '/collections/notes/search', { query: 'spare key' })).body).toEqual({ complete: false, more: false, results: [] });
     await vi.waitFor(() => expect(open).toBeDefined());
     embedder.embed = real;
     open();
@@ -338,6 +356,8 @@ describe('refusals', () => {
     ['PUT', '/collections/notes', { chunk_size: 200, chunk_overlap: 101 }],
     ['POST', '/collections/notes/search', { query: '' }],
     ['POST', '/collections/notes/search', { query: 'x', limit: 0 }],
+    ['POST', '/collections/notes/search', { query: 'x', limit: 1001 }],
+    ['POST', '/collections/notes/check', { text: 'x', limit: 1001 }],
     ['POST', '/collections/notes/search', { query: 'x', filters: {} }],
     ['POST', '/collections/notes/search', { query: 'x', shared_words_weight: 0.5 }],
     ['POST', '/collections/notes/check', { text: 'x', shared_words_weight: 1.1 }],

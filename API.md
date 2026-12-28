@@ -90,10 +90,10 @@ Answers `204`. Encode special characters in the id, as in any web address.
 - `ids` (optional): look only at these documents.
 - `contains` (optional): up to 20 exact names or phrases. A document must have all of them, each within one chunk.
 - `words_weight` (optional): how much matching words count, from 0 to 1. 0 goes by meaning alone. The default is the service's `SEARCH_WORDS_WEIGHT` setting, or 0.2 if that isn't set.
-- `limit` (optional): 1 to 100. The default is 5.
+- `limit` (optional): 1 to 1,000. The default is 5.
 
 ```json
-{ "complete": true, "results": [
+{ "complete": true, "more": false, "results": [
   { "id": "bins", "chunk": "Bins go out on Tuesday evening.", "score": 0.7812, "words": 0.1034, "labels": { "area": "home", "tags": ["weekly"] } }
 ] }
 ```
@@ -107,6 +107,8 @@ Matching ignores capitals and accents, and only finds whole words: `zoe` finds `
 
 `complete` is `false` while the collection has documents that are waiting or failed.
 
+`more` is `true` if `limit` left out other documents. There is no minimum score, so without `filter`, `ids` or `contains` that is any collection with more than `limit` searchable documents.
+
 ### POST /collections/:name/check
 
 Finds entries that may already say the same thing as a new text.
@@ -115,10 +117,10 @@ Finds entries that may already say the same thing as a new text.
 { "text": "The bins are collected on Tuesdays", "filter": { "area": "home" }, "limit": 5, "shared_words_weight": 0.15 }
 ```
 
-`filter`, `ids` and `limit` work as for a search. The text must fit in one chunk.
+`filter`, `ids`, `limit` and `more` work as for a search. The text must fit in one chunk.
 
 ```json
-{ "complete": true, "matches": [
+{ "complete": true, "more": false, "matches": [
   { "id": "bins", "chunk": "Bins go out on Tuesday evening.", "exact": false, "score": 0.8421, "shared_words": 0.5, "labels": { "area": "home" } }
 ] }
 ```
@@ -127,7 +129,7 @@ Finds entries that may already say the same thing as a new text.
 - `score`: how close the meaning is.
 - `shared_words`: how many words they have in common, from 0 to 1, leaving out common English words.
 
-Other matches are in order of `score + shared_words_weight × shared_words`. `shared_words_weight` (optional) is 0 to 1. The default is the service's `SEARCH_SHARED_WORDS_WEIGHT` setting, or 0.15 if that isn't set. Use 0 to go by meaning alone, or more if the exact words matter in your text. It changes only the order, and so which matches fit within `limit`: the numbers returned stay the same. Only the 200 documents closest in meaning are considered.
+Other matches are in order of `score + shared_words_weight × shared_words`. `shared_words_weight` (optional) is 0 to 1. The default is the service's `SEARCH_SHARED_WORDS_WEIGHT` setting, or 0.15 if that isn't set. Use 0 to go by meaning alone, or more if the exact words matter in your text. It changes only the order, and so which matches fit within `limit`: the numbers returned stay the same. Only the 200 documents closest in meaning are considered, or just over `limit` if that is higher.
 
 ## Export and import
 
@@ -154,7 +156,7 @@ Send an exported file as the body. The name doesn't have to be the one it was ex
 ## GET /health
 
 ```json
-{ "status": "ok", "version": "0.3.0", "model_ready": true, "waiting": 0 }
+{ "status": "ok", "version": "0.4.0", "model_ready": true, "waiting": 0 }
 ```
 
 `model_ready` says whether local-embed can be used. `waiting` counts documents to be embedded in all collections. `status` is `ok` either way.
