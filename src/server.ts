@@ -155,10 +155,11 @@ export async function buildServer({ embedder: givenEmbedder, waitMs = WAIT_MS, .
     await worker.check();
     const { vector } = await embedder.embed(text, 'search_query');
     const collection = store.get(request.params.name); // It may have been deleted meanwhile.
-    const results = store
-      .nearest(collection.id, vector, limit, scope, { text, weight })
+    const hits = store.nearest(collection.id, vector, limit + 1, scope, { text, weight }); // One extra shows whether there are more.
+    const results = hits
+      .slice(0, limit)
       .map(({ id, labels, chunkId, score, words: share }) => ({ id, chunk: store.chunkText(chunkId), score: round(score), words: round(share), labels }));
-    return { complete: isComplete(collection), results };
+    return { complete: isComplete(collection), more: hits.length > limit, results };
   });
 
   server.post<Named>('/collections/:name/check', async request => {
@@ -175,14 +176,15 @@ export async function buildServer({ embedder: givenEmbedder, waitMs = WAIT_MS, .
     const wanted = words(text);
     const order = ({ score, shared_words }: { score: number; shared_words: number }) => score + weight * shared_words;
     const near = store
-      .nearest(collection.id, vector, CHECK_CANDIDATES + found.size, scope)
+      .nearest(collection.id, vector, Math.max(CHECK_CANDIDATES, limit + 1) + found.size, scope)
       .filter(({ id }) => !found.has(id))
       .map(({ id, labels, chunkId, score }: Hit) => {
         const chunk = store.chunkText(chunkId);
         return { id, chunk, exact: false, score: round(score), shared_words: round(sharedWords(wanted, words(chunk))), labels };
       })
       .sort((a, b) => order(b) - order(a));
-    return { complete: isComplete(collection), matches: [...matches, ...near].slice(0, limit) };
+    const all = [...matches, ...near];
+    return { complete: isComplete(collection), more: all.length > limit, matches: all.slice(0, limit) };
   });
 
   // ── Export and import ─────────────────────────────────────────────────────

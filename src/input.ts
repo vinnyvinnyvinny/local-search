@@ -4,7 +4,7 @@ import type { DocumentInput, Labels, LabelValue, Scope } from './store.js';
 import { indexWords } from './words.js';
 
 const MAX_ID_LENGTH = 512;
-const MAX_LIMIT = 100;
+const MAX_LIMIT = 1000;
 const DEFAULT_LIMIT = 5;
 const MAX_PHRASES = 20;
 

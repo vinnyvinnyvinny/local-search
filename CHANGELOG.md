@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `limit` can be up to 1,000 in searches and checks, instead of 100. The default is still 5.
+- Searches and checks answer with `more`, which is `true` if `limit` left out other documents.
+
 ## 0.3.0
 
 - An optional API key. Set `API_KEY`, and every request except `GET /health` and the browser page must send it, as `Authorization: Bearer YOUR_KEY`. The page asks for it. With Docker, download the new `docker-compose.yml`: older ones don't pass the key on, so the service would stay open.
