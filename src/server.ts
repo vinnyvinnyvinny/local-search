@@ -6,10 +6,10 @@ import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { refusalReason } from './access.js';
+import { accessOf, checkAccess, checkKeys, READS } from './access-level.js';
 import { loadConfig, type Config } from './config.js';
 import { EmbedClient, type Embedder } from './embed-client.js';
 import { RequestError } from './errors.js';
-import { keyRefusal } from './key.js';
 import { PAGE } from './page.js';
 import { invalid, readCheck, readDocuments, readListing, readName, readSearch, readSettings, readSimilar } from './input.js';
 import { flatten } from './map.js';
@@ -45,6 +45,7 @@ export interface Options extends Partial<Config> {
 
 export async function buildServer({ embedder: givenEmbedder, waitMs = WAIT_MS, ...overrides }: Options = {}): Promise<FastifyInstance> {
   const config: Config = { ...loadConfig(), ...overrides };
+  checkKeys(config);
   const embedder = givenEmbedder ?? new EmbedClient(config.embedUrl, config.embedApiKey);
   const store = new Store(join(config.dataDir, 'local-search.db'));
   const worker = new Worker(store, embedder);
@@ -64,10 +65,11 @@ export async function buildServer({ embedder: givenEmbedder, waitMs = WAIT_MS, .
   server.addHook('onRequest', async (request, reply) => {
     const reason = refusalReason(request.headers.host, request.headers.origin, config.allowedHosts);
     if (reason) throw new RequestError(403, 'forbidden', reason);
-    const needsKey = keyRefusal(config.apiKey, request.routeOptions.url, request.headers.authorization);
-    if (needsKey) {
-      reply.header('www-authenticate', 'Bearer');
-      throw new RequestError(401, 'invalid_api_key', needsKey);
+    try {
+      checkAccess(config, request);
+    } catch (err) {
+      if (err instanceof RequestError && err.status === 401) reply.header('www-authenticate', 'Bearer');
+      throw err;
     }
   });
 
@@ -123,11 +125,13 @@ export async function buildServer({ embedder: givenEmbedder, waitMs = WAIT_MS, .
     return { status: 'ok', version: VERSION, model_ready: embed?.ready ?? false, waiting: store.waiting() };
   });
 
+  server.get('/access', READS, async request => ({ access: accessOf(config, request) }));
+
   // ── Collections ───────────────────────────────────────────────────────────
 
-  server.get('/collections', async () => ({ collections: store.collections().map(describe) }));
+  server.get('/collections', READS, async () => ({ collections: store.collections().map(describe) }));
 
-  server.get<Named>('/collections/:name', async request => describe(store.get(request.params.name)));
+  server.get<Named>('/collections/:name', READS, async request => describe(store.get(request.params.name)));
 
   server.put<Named>('/collections/:name', async request => {
     const name = readName(request.params.name);
@@ -163,13 +167,13 @@ export async function buildServer({ embedder: givenEmbedder, waitMs = WAIT_MS, .
   // ── Looking at what is stored ─────────────────────────────────────────────
 
   // A POST, so that what is looked for stays out of addresses, which proxies may log.
-  server.post<Named>('/collections/:name/documents/list', async request => {
+  server.post<Named>('/collections/:name/documents/list', READS, async request => {
     const listing = readListing(request.body);
     const { total, documents, more } = store.list(store.get(request.params.name).id, listing);
     return { complete: !more, ...(more && { stopped_by: 'limit', next: documents.at(-1)!.id }), total, documents };
   });
 
-  server.get<{ Params: { name: string; '*': string }; Querystring: { embeddings?: string } }>('/collections/:name/documents/*', async request => {
+  server.get<{ Params: { name: string; '*': string }; Querystring: { embeddings?: string } }>('/collections/:name/documents/*', READS, async request => {
     const { embeddings = 'false' } = request.query;
     if (embeddings !== 'true' && embeddings !== 'false') throw invalid('embeddings must be true or false');
     const { stored, chunks: _count, ...document } = store.document(store.get(request.params.name).id, request.params['*']);
@@ -180,7 +184,7 @@ export async function buildServer({ embedder: givenEmbedder, waitMs = WAIT_MS, .
     };
   });
 
-  server.post<Named>('/collections/:name/similar', async request => {
+  server.post<Named>('/collections/:name/similar', READS, async request => {
     const { id, chunk, limit } = readSimilar(request.body);
     const collection = store.get(request.params.name);
     const { stored } = store.document(collection.id, id);
@@ -192,7 +196,7 @@ export async function buildServer({ embedder: givenEmbedder, waitMs = WAIT_MS, .
     return { ...completeness(collection, hits.length > limit), results };
   });
 
-  server.get<Named>('/collections/:name/map', async request => {
+  server.get<Named>('/collections/:name/map', READS, async request => {
     const collection = store.get(request.params.name);
     const { documents, more } = store.averages(collection.id, MAP_LIMIT);
     const { points, kept } = flatten(documents.map(({ vector }) => vector));
@@ -201,7 +205,7 @@ export async function buildServer({ embedder: givenEmbedder, waitMs = WAIT_MS, .
 
   // ── Searching ─────────────────────────────────────────────────────────────
 
-  server.post<Named>('/collections/:name/search', async request => {
+  server.post<Named>('/collections/:name/search', READS, async request => {
     const { text, limit, scope, weight } = readSearch(request.body, config.wordsWeight);
     store.get(request.params.name);
     await worker.check();
@@ -214,7 +218,7 @@ export async function buildServer({ embedder: givenEmbedder, waitMs = WAIT_MS, .
     return { ...completeness(collection, hits.length > limit), results };
   });
 
-  server.post<Named>('/collections/:name/check', async request => {
+  server.post<Named>('/collections/:name/check', READS, async request => {
     const { text, limit, scope, weight } = readCheck(request.body, config.sharedWordsWeight);
     const { chunk_size: size } = store.get(request.params.name);
     if (text.trim().length > size) throw invalid(`text must fit in one chunk, which is ${size} characters in this collection`);
@@ -241,7 +245,7 @@ export async function buildServer({ embedder: givenEmbedder, waitMs = WAIT_MS, .
 
   // ── Export and import ─────────────────────────────────────────────────────
 
-  server.get<Named & { Querystring: { embeddings?: string } }>('/collections/:name/export', async (request, reply) => {
+  server.get<Named & { Querystring: { embeddings?: string } }>('/collections/:name/export', READS, async (request, reply) => {
     const { embeddings = 'true' } = request.query;
     if (embeddings !== 'true' && embeddings !== 'false') throw invalid('embeddings must be true or false');
     const collection = store.get(request.params.name);

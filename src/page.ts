@@ -74,7 +74,7 @@ summary{cursor:pointer;font-size:13px;color:var(--text-muted)}
 .tip{position:absolute;max-width:240px;padding:6px 10px;border:1px solid var(--border);border-radius:6px;background:var(--bg);font-size:12px;line-height:1.4;pointer-events:none;overflow-wrap:anywhere}
 .legend{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12px;color:var(--text-muted);margin-top:8px}
 .legend i{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px}
-[hidden]{display:none!important}
+[hidden],.read-only .write{display:none!important}
 </style>
 </head>
 <body>${KEY_FORM}
@@ -89,11 +89,11 @@ summary{cursor:pointer;font-size:13px;color:var(--text-muted)}
     <div id="chooser" class="row" hidden>
       <div class="grow"><label for="collection">Name</label><select id="collection"></select></div>
       <a class="btn quiet" id="export" download>Export</a>
-      <button class="btn quiet" id="importButton">Import…</button>
+      <button class="btn quiet write" id="importButton">Import…</button>
     </div>
     <div id="none" hidden>
-      <p class="muted">Nothing stored yet. Add some under Add text, or import an exported file.</p>
-      <button class="btn quiet gap" id="importFirst">Import…</button>
+      <p class="muted">Nothing stored yet.<span class="write"> Add some under Add text, or import an exported file.</span></p>
+      <button class="btn quiet gap write" id="importFirst">Import…</button>
     </div>
     <p class="muted gap" id="counts"></p>
     <p class="gap" id="importResult" role="status"></p>
@@ -104,7 +104,7 @@ summary{cursor:pointer;font-size:13px;color:var(--text-muted)}
     <button role="tab" data-tab="searchTab" aria-controls="searchTab" aria-selected="true">Search</button>
     <button role="tab" data-tab="stored" aria-controls="stored" aria-selected="false">Documents</button>
     <button role="tab" data-tab="mapTab" aria-controls="mapTab" aria-selected="false">Map</button>
-    <button role="tab" data-tab="addTab" aria-controls="addTab" aria-selected="false">Add text</button>
+    <button class="write" role="tab" data-tab="addTab" aria-controls="addTab" aria-selected="false">Add text</button>
   </nav>
 
   <section class="card" id="searchTab" role="tabpanel">
@@ -204,10 +204,13 @@ const count = (n, word) => n.toLocaleString() + ' ' + word + (n === 1 ? '' : 's'
 
 async function refresh() {
   try {
-    const [health, list] = await Promise.all([call('GET', '/health'), call('GET', '/collections')]);
+    const [health, list, access] = await Promise.all([call('GET', '/health'), call('GET', '/collections'), call('GET', '/access')]);
+    // A read-only key can't use anything marked "write", so that is hidden.
+    const readOnly = access.access === 'read_only';
+    document.body.classList.toggle('read-only', readOnly);
     $('version').textContent = 'v' + health.version;
     $('dot').className = 'dot ' + (health.model_ready ? 'ok' : 'warn');
-    $('status').textContent = !health.model_ready ? 'Waiting for local-embed' : health.waiting ? 'Embedding ' + count(health.waiting, 'document') : 'Ready';
+    $('status').textContent = !health.model_ready ? 'Waiting for local-embed' : health.waiting ? 'Embedding ' + count(health.waiting, 'document') : readOnly ? 'Read only' : 'Ready';
     collections = list.collections;
     const before = $('counts').textContent;
     showCollections();
@@ -243,7 +246,7 @@ function showResults(name, answer) {
   for (const hit of hits) {
     const box = make('div', 'hit');
     const head = make('div', 'hit-head');
-    const remove = make('button', 'btn quiet', 'Remove');
+    const remove = make('button', 'btn quiet write', 'Remove');
     remove.setAttribute('aria-label', 'Remove ' + hit.id);
     const look = make('button', 'btn quiet', 'Look inside');
     look.setAttribute('aria-label', 'Look inside ' + hit.id);
@@ -302,7 +305,8 @@ for (const tab of tabs) {
   tab.onkeydown = event => {
     const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
     if (!step) return;
-    const next = tabs[(tabs.indexOf(tab) + step + tabs.length) % tabs.length];
+    const shown = tabs.filter(each => each.offsetParent);
+    const next = shown[(shown.indexOf(tab) + step + shown.length) % shown.length];
     visit(next.dataset.tab);
     next.focus();
   };
@@ -659,7 +663,7 @@ $('searchForm').onsubmit = async event => {
   const text = $('query').value.trim();
   const name = $('collection').value;
   if (!text) return $('query').focus();
-  if (!name) return $('results').replaceChildren(make('p', 'muted', 'Add some text first.'));
+  if (!name) return $('results').replaceChildren(make('p', 'muted', 'Nothing stored yet.'));
   const mode = $('mode').value;
   const phrase = $('contains').value.trim();
   const body = mode === 'check' ? { text } : { query: text, ...(phrase && { contains: [phrase] }) };

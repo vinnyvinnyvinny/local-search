@@ -9,6 +9,7 @@ Bodies are JSON. Errors look like `{ "error": "What went wrong", "code": "unknow
 | `400` | `invalid_request` | Something in the request is wrong |
 | `401` | `invalid_api_key` | The service has an `API_KEY`, and the request didn't send it. Every request except `GET /` and `GET /health` needs it, as `Authorization: Bearer YOUR_KEY` |
 | `403` | `forbidden` | The `Host` or `Origin` isn't allowed: see `ALLOWED_HOSTS` |
+| `403` | `read_only_key` | The request would change something, and was sent with the `READ_API_KEY`: see [Read-only key](README.md#read-only-key) |
 | `404` | `unknown_collection`, `unknown_document`, `not_found` | No such collection, document or address |
 | `409` | `collection_exists`, `import_in_progress`, `not_embedded` | The collection already exists, another import is running, or the document has no embeddings yet |
 | `413` | `file_too_large` for an import, otherwise `invalid_request` | The request is too large |
@@ -247,6 +248,14 @@ Send an exported file as the body. The name doesn't have to be the one it was ex
 ```
 
 `embeddings` is `reused` if a sample of 10 chunks gave the same embeddings here, and `rebuilding` if everything in the file is being embedded again. Any document edited in the file is embedded again either way. A damaged or incomplete file is refused, and changes nothing.
+
+## GET /access
+
+```json
+{ "access": "read_only" }
+```
+
+`read_only` if the request was sent with the `READ_API_KEY`, and `read_write` if it can also make changes, including when the service has no key.
 
 ## GET /health
 
