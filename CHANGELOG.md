@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
 
 - `limit` can be up to 1,000 in searches and checks, instead of 100. The default is still 5.
 - Searches and checks answer with `more`, which is `true` if `limit` left out other documents.
