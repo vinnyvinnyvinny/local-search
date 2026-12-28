@@ -1,5 +1,6 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { checkKeys } from './access-level.js';
 import { readKey } from './key.js';
 
 export interface Config {
@@ -12,6 +13,8 @@ export interface Config {
   allowedHosts: string[];
   /** If set, every request except for the page and /health needs it. */
   apiKey: string | null;
+  /** If set, this key can use only the requests that change nothing. */
+  readApiKey: string | null;
   /** Largest ordinary request, in MB. */
   maxRequestMb: number;
   /** Largest file accepted by an import, in MB. */
@@ -51,13 +54,15 @@ function webAddress(env: NodeJS.ProcessEnv, name: string, fallback: string): str
 
 /** Throws if a setting is invalid, so a mistake stops the service instead of being ignored. */
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
+  const keys = { apiKey: readKey('API_KEY', env['API_KEY']), readApiKey: readKey('READ_API_KEY', env['READ_API_KEY']) };
+  checkKeys(keys);
   return {
     port: wholeNumber(env, 'PORT', 9878, 65535),
     host: env['HOST'] || '127.0.0.1',
     dataDir: env['SEARCH_DATA_DIR'] || join(homedir(), '.local-search'),
     embedUrl: webAddress(env, 'EMBED_URL', 'http://localhost:9877'),
     embedApiKey: readKey('EMBED_API_KEY', env['EMBED_API_KEY']),
-    apiKey: readKey('API_KEY', env['API_KEY']),
+    ...keys,
     allowedHosts: (env['ALLOWED_HOSTS'] ?? '').split(',').map(h => h.trim()).filter(Boolean),
     maxRequestMb: wholeNumber(env, 'SEARCH_MAX_REQUEST_MB', 10, 1024),
     maxImportMb: wholeNumber(env, 'SEARCH_MAX_IMPORT_MB', 1024),
