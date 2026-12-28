@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- An optional read-only key. Set `READ_API_KEY` as well as `API_KEY`, and give it to apps that should only read. With Docker, download the new `docker-compose.yml`: older ones don't pass it on. `GET /access` says which kind of key was sent.
 - The browser page shows what is stored: a list of documents with their state, each one's chunks and embeddings, and a map of them all. It also says where a document comes for a question, and why embedding one failed.
 - New requests for the same: `documents/list`, `documents/:id`, `similar` and `map`. See [API.md](API.md#looking-at-what-is-stored).
 
