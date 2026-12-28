@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- The browser page shows what is stored: a list of documents with their state, each one's chunks and embeddings, and a map of them all. It also says where a document comes for a question, and why embedding one failed.
+- New requests for the same: `documents/list`, `documents/:id`, `similar` and `map`. See [API.md](API.md#looking-at-what-is-stored).
+
 ## 0.5.0
 
 **Check your app before updating: `complete` has a new meaning, and `more` is gone.**

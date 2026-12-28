@@ -38,6 +38,34 @@ export interface Hit {
   words: number;
 }
 
+export type DocumentState = 'ready' | 'waiting' | 'failed';
+
+/** Which stored documents to list. */
+export interface Listing {
+  /** Part of an id or of the text. */
+  match: string | null;
+  state: DocumentState | null;
+  filter: Labels | null;
+  after: string | null;
+  limit: number;
+}
+
+/** A stored document, as it is listed. */
+export interface Listed {
+  id: string;
+  state: DocumentState;
+  characters: number;
+  chunks: number;
+  labels: Labels;
+  /** Why the last try at embedding it went wrong. */
+  problem?: string;
+}
+
+export interface StoredChunk {
+  text: string;
+  vector: Float32Array;
+}
+
 /** What a stored embedding was made with. The epoch goes up each time embeddings change. */
 export interface Identity {
   epoch: number;
@@ -66,6 +94,10 @@ export const NEW = 1;
 export const REBUILD = 2;
 export const FAILED = 3;
 
+const STATES: Record<DocumentState, number[]> = { ready: [READY], waiting: [NEW, REBUILD], failed: [FAILED] };
+const stateName = (state: number): DocumentState => (state === READY ? 'ready' : state === FAILED ? 'failed' : 'waiting');
+
+const START_LENGTH = 200;
 const MAX_ATTEMPTS = 3;
 const MAX_QUERY_WORDS = 100;
 
@@ -125,6 +157,14 @@ interface HeldDocument {
   chunks: { id: number; vector: Float32Array }[];
 }
 
+interface DocumentRow {
+  id: number;
+  doc_id: string;
+  state: number;
+  labels: string;
+  characters: number;
+}
+
 const asList = <T>(value: T | T[]): T[] => (Array.isArray(value) ? value : [value]);
 
 /** Every label in the filter must match. In lists, one item in common is enough. */
@@ -140,11 +180,15 @@ export class Store {
   private readonly db: DatabaseSync;
   /** Embeddings of every searchable document, by collection and then by row. */
   private readonly held = new Map<number, Map<number, HeldDocument>>();
+  /** Why embedding a document last went wrong, by row. A restart tries them all again, so this needn't be kept. */
+  private readonly problems = new Map<number, string>();
 
   constructor(private readonly file: string) {
     if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true });
     this.db = new DatabaseSync(file);
     this.db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
+    this.db.function('labels_match', { deterministic: true }, (labels, filter) =>
+      Number(matchesFilter(JSON.parse(String(labels)) as Labels, JSON.parse(String(filter)) as Labels)));
     const { user_version: version } = this.db.prepare('PRAGMA user_version').get() as { user_version: number };
     if (version > 2) throw new Error('The data was made by a newer version of local-search');
     this.db.exec(SCHEMA);
@@ -301,6 +345,7 @@ export class Store {
   }
 
   private replaceText(row: number, text: string): void {
+    this.problems.delete(row);
     this.db
       .prepare('UPDATE documents SET text = ?, match_key = ?, version = version + 1, state = ?, attempts = 0 WHERE id = ?')
       .run(text, matchKey(text), NEW, row);
@@ -323,6 +368,71 @@ export class Store {
       const row = state.get(collection.id, id) as { state: number } | undefined;
       return row !== undefined && (row.state === NEW || row.state === REBUILD);
     });
+  }
+
+  // ── Looking at what is stored ──────────────────────────────────────────────
+
+  /** Documents in order of id, whether or not they can be searched yet. */
+  list(collection: number, { match, state, filter, after, limit }: Listing): { total: number; documents: (Listed & { start: string })[]; more: boolean } {
+    const where = ['collection_id = ?'];
+    const values: (string | number)[] = [collection];
+    if (state) where.push(`state IN (${STATES[state].join(', ')})`);
+    if (match) {
+      const pattern = `%${match.replace(/[\\%_]/g, '\\$&')}%`;
+      where.push("(doc_id LIKE ? ESCAPE '\\' OR text LIKE ? ESCAPE '\\')");
+      values.push(pattern, pattern);
+    }
+    if (filter) {
+      where.push('labels_match(labels, ?)');
+      values.push(JSON.stringify(filter));
+    }
+    const { total } = this.db.prepare(`SELECT count(*) AS total FROM documents WHERE ${where.join(' AND ')}`).get(...values) as { total: number };
+    if (after !== null) {
+      where.push('doc_id > ?');
+      values.push(after);
+    }
+    // One extra shows whether there are more.
+    const rows = this.db
+      .prepare(
+        `SELECT id, doc_id, state, labels, length(text) AS characters, substr(text, 1, ${START_LENGTH}) AS start
+         FROM documents WHERE ${where.join(' AND ')} ORDER BY doc_id LIMIT ?`,
+      )
+      .all(...values, limit + 1) as unknown as (DocumentRow & { start: string })[];
+    return { total, documents: rows.slice(0, limit).map(row => ({ ...this.describe(collection, row), start: row.start })), more: rows.length > limit };
+  }
+
+  private describe(collection: number, { id, doc_id, state, labels, characters }: DocumentRow): Listed {
+    const problem = state === READY ? undefined : this.problems.get(id);
+    return {
+      id: doc_id,
+      state: stateName(state),
+      characters,
+      chunks: this.held.get(collection)?.get(id)?.chunks.length ?? 0,
+      labels: JSON.parse(labels) as Labels,
+      ...(problem !== undefined && { problem }),
+    };
+  }
+
+  /** One document, with the chunks that searches look at. While new text waits, those are of the old text. */
+  document(collection: number, docId: string): Listed & { text: string; stored: StoredChunk[] } {
+    const row = this.db
+      .prepare('SELECT id, doc_id, state, labels, length(text) AS characters, text FROM documents WHERE collection_id = ? AND doc_id = ?')
+      .get(collection, docId) as unknown as (DocumentRow & { text: string }) | undefined;
+    if (!row) throw new RequestError(404, 'unknown_document', 'No document with that id');
+    const chunks = this.held.get(collection)?.get(row.id)?.chunks ?? [];
+    return { ...this.describe(collection, row), text: row.text, stored: chunks.map(({ id, vector }) => ({ text: this.chunkText(id), vector })) };
+  }
+
+  /** The average embedding of each searchable document. If there are over `limit`, takes them evenly from all. */
+  averages(collection: number, limit: number): { documents: { id: string; labels: Labels; vector: Float32Array }[]; more: boolean } {
+    const all = [...(this.held.get(collection)?.values() ?? [])];
+    const chosen = all.length <= limit ? all : Array.from({ length: limit }, (_, i) => all[Math.floor((i * all.length) / limit)]!);
+    const documents = chosen.map(({ id, labels, chunks }) => {
+      const vector = new Float32Array(chunks[0]!.vector.length);
+      for (const chunk of chunks) for (let i = 0; i < vector.length; i++) vector[i]! += chunk.vector[i]! / chunks.length;
+      return { id, labels, vector };
+    });
+    return { documents, more: all.length > limit };
   }
 
   // ── The queue ──────────────────────────────────────────────────────────────
@@ -379,7 +489,10 @@ export class Store {
       this.db.prepare('UPDATE documents SET state = ?, attempts = 0 WHERE id = ?').run(READY, job.row);
       return true;
     });
-    if (done) this.loadDocument(job.row);
+    if (done) {
+      this.problems.delete(job.row);
+      this.loadDocument(job.row);
+    }
     return done;
   }
 
@@ -389,7 +502,8 @@ export class Store {
   }
 
   /** Gives up on a document after a few tries, so it can't hold up the rest. */
-  fail(job: Job): void {
+  fail(job: Job, problem: string): void {
+    if (this.isCurrent(job)) this.problems.set(job.row, problem);
     this.db
       .prepare('UPDATE documents SET attempts = attempts + 1, state = CASE WHEN attempts + 1 >= ? THEN ? ELSE state END WHERE id = ? AND version = ?')
       .run(MAX_ATTEMPTS, FAILED, job.row, job.version);

@@ -98,8 +98,9 @@ export class Worker {
           if (!reported) console.error(`[search] ${err instanceof Error ? err.message : String(err)}. Trying again until it works`);
           reported = true;
         } else {
-          console.error(`[search] Embedding a document failed: ${err instanceof Error ? err.message : String(err)}`);
-          this.store.fail(job);
+          const problem = err instanceof Error ? err.message : String(err);
+          console.error(`[search] Embedding a document failed: ${problem}`);
+          this.store.fail(job, problem);
           this.events.emit('progress');
         }
         await this.sleep(backoff);

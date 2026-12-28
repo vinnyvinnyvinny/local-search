@@ -1,11 +1,12 @@
 import { DEFAULT_CHUNKS, MAX_CHUNK_SIZE, MIN_CHUNK_SIZE, type ChunkSettings } from './chunker.js';
 import { RequestError } from './errors.js';
-import type { DocumentInput, Labels, LabelValue, Scope } from './store.js';
+import type { DocumentInput, DocumentState, Labels, LabelValue, Listing, Scope } from './store.js';
 import { indexWords } from './words.js';
 
 const MAX_ID_LENGTH = 512;
 const MAX_LIMIT = 1000;
 const DEFAULT_LIMIT = 5;
+const DEFAULT_LISTED = 100;
 const MAX_PHRASES = 20;
 
 type Fields = Record<string, unknown>;
@@ -85,6 +86,33 @@ export interface Query {
   scope: Scope;
 }
 
+function readLimit(limit: unknown): number {
+  if (!Number.isInteger(limit) || (limit as number) < 1 || (limit as number) > MAX_LIMIT) throw invalid(`limit must be a whole number from 1 to ${MAX_LIMIT}`);
+  return limit as number;
+}
+
+export function readListing(body: unknown): Listing {
+  const fields = readFields(body ?? {}, 'The request');
+  onlyKnown(fields, ['match', 'state', 'filter', 'after', 'limit'], 'the request');
+  const { match, state, filter, after, limit = DEFAULT_LISTED } = fields;
+  if (state !== undefined && state !== 'ready' && state !== 'waiting' && state !== 'failed') throw invalid('state must be "ready", "waiting" or "failed"');
+  return {
+    match: match === undefined ? null : readText(match, 'match'),
+    state: (state as DocumentState | undefined) ?? null,
+    filter: filter === undefined ? null : readLabels(filter, 'filter'),
+    after: after === undefined ? null : readId(after, 'after'),
+    limit: readLimit(limit),
+  };
+}
+
+export function readSimilar(body: unknown): { id: string; chunk: number; limit: number } {
+  const fields = readFields(body, 'The request');
+  onlyKnown(fields, ['id', 'chunk', 'limit'], 'the request');
+  const { chunk = 0, limit = DEFAULT_LIMIT } = fields;
+  if (!Number.isInteger(chunk) || (chunk as number) < 0) throw invalid('chunk must be a whole number, where 0 is the first chunk');
+  return { id: readId(fields['id'], 'id'), chunk: chunk as number, limit: readLimit(limit) };
+}
+
 function readWeight(weight: unknown, name: string): number {
   if (typeof weight !== 'number' || !(weight >= 0 && weight <= 1)) throw invalid(`${name} must be a number from 0 to 1`);
   return weight;
@@ -112,11 +140,10 @@ export function readCheck(body: unknown, defaultWeight: number): Query & { weigh
 function readQuery(fields: Fields, textField: 'query' | 'text', others: string[] = []): Query {
   onlyKnown(fields, [textField, 'filter', 'ids', 'limit', ...others], 'the request');
   const { filter, ids, limit = DEFAULT_LIMIT } = fields;
-  if (!Number.isInteger(limit) || (limit as number) < 1 || (limit as number) > MAX_LIMIT) throw invalid(`limit must be a whole number from 1 to ${MAX_LIMIT}`);
   if (ids !== undefined && !(Array.isArray(ids) && ids.every(id => typeof id === 'string'))) throw invalid('ids must be a list of document ids');
   return {
     text: readText(fields[textField], textField),
-    limit: limit as number,
+    limit: readLimit(limit),
     scope: { ...(filter !== undefined && { filter: readLabels(filter, 'filter') }), ...(ids !== undefined && { ids: ids as string[] }) },
   };
 }
