@@ -10,7 +10,7 @@ Search by meaning, and by exact names and words, for your app. It runs on your o
 In a new folder:
 
 ```bash
-curl -fO https://raw.githubusercontent.com/vinnyvinnyvinny/local-search/v0.4.0/docker-compose.yml
+curl -fO https://raw.githubusercontent.com/vinnyvinnyvinny/local-search/v0.5.0/docker-compose.yml
 docker compose up -d
 ```
 
@@ -43,7 +43,7 @@ Every request is described in [API.md](API.md), along with [what stays the same]
 
 ## What to know
 
-- **Adding is quick, but embedding is not.** Text is saved at once, and becomes searchable when it has been embedded in the background. On a small laptop, allow one or two seconds for each 1,000 characters. Until then, answers say `"complete": false`.
+- **Adding is quick, but embedding is not.** Text is saved at once, and becomes searchable when it has been embedded in the background. On a small laptop, allow one or two seconds for each 1,000 characters. Until then, answers say `"complete": false`, with `"stopped_by": "waiting"`.
 - **Scores have no fixed meaning.** What counts as a good match depends on your text, so try some real questions before choosing a cut-off.
 - **Matching words move results up,** which helps with names, codes and part numbers. To get only documents that have one, add `"contains": ["87-AX2"]` to a search. Spelling mistakes and parts of words don't match.
 - **Long documents are searched in parts.** If a name is only at the start, later parts don't count as mentioning it.
@@ -138,6 +138,8 @@ Attach the other container to the `local-search` network, and use `http://local-
 A new version can make different embeddings, which can't be compared with old ones. local-search notices this by itself and embeds everything again. Searches meanwhile cover what is done so far, with `"complete": false`.
 
 ## Development
+
+Its errors, field names and settings follow [the rules that all of local-ai-kit's tools share](https://github.com/vinnyvinnyvinny/local-ai-kit/blob/main/CONVENTIONS.md).
 
 Needs Node.js 24 and pnpm 11.
 

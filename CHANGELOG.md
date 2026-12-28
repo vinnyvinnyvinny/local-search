@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.5.0
+
+**Check your app before updating: `complete` has a new meaning, and `more` is gone.**
+
+- `complete` is now `true` only if an answer has every match, as in local-graph. Before, it was also `true` when `limit` had left some out.
+- When it is `false`, the new `stopped_by` says why: `waiting`, `limit` or `failed`. **If your app waits until `complete` is `true`, wait while `stopped_by` is `waiting` instead.** Otherwise it could wait for ever.
+- `more` is removed. Use `stopped_by`, which is `limit` instead.
+- Errors have a fixed `code` as well as a message.
+- Requests that say they are JSON but are empty, such as deletes from some HTTP helpers, are no longer refused for that.
+
+Stored text isn't embedded again.
+
 ## 0.4.0
 
 - `limit` can be up to 1,000 in searches and checks, instead of 100. The default is still 5.

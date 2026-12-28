@@ -9,7 +9,7 @@ describe('documents and search', () => {
     expect(await call('PUT', '/collections/notes/documents', { documents: NOTES, wait: true })).toMatchObject({ status: 200, body: { documents: 3, queued: 3, searchable: true } });
     const { status, body } = await call('POST', '/collections/notes/search', { query: 'recycling and bins evening', limit: 2 });
     expect(status).toBe(200);
-    expect(body.complete).toBe(true);
+    expect(body).toMatchObject({ complete: false, stopped_by: 'limit' });
     expect(body.results).toHaveLength(2);
     expect(body.results[0]).toMatchObject({ id: 'bins', chunk: NOTES[1]!.text, labels: NOTES[1]!.labels });
     expect(body.results[0].score).toBeGreaterThan(body.results[1].score);
@@ -52,14 +52,14 @@ describe('documents and search', () => {
     for (const [path, text, list] of [['search', 'query', 'results'], ['check', 'text', 'matches']] as const) {
       const ask = async (extra: object) => {
         const { body } = await call('POST', `/collections/notes/${path}`, { [text]: 'note 7', ...extra });
-        return [body[list].length, body.more];
+        return [body[list].length, body.complete, body.stopped_by];
       };
-      expect(await ask({})).toEqual([5, true]);
-      expect(await ask({ limit: 250 })).toEqual([250, true]);
-      expect(await ask({ limit: 251 })).toEqual([251, false]);
-      expect(await ask({ limit: 1000 })).toEqual([251, false]);
-      expect(await ask({ limit: 125, filter: { odd: true } })).toEqual([125, false]);
-      expect(await ask({ limit: 124, filter: { odd: true } })).toEqual([124, true]);
+      expect(await ask({})).toEqual([5, false, 'limit']);
+      expect(await ask({ limit: 250 })).toEqual([250, false, 'limit']);
+      expect(await ask({ limit: 251 })).toEqual([251, true, undefined]);
+      expect(await ask({ limit: 1000 })).toEqual([251, true, undefined]);
+      expect(await ask({ limit: 125, filter: { odd: true } })).toEqual([125, true, undefined]);
+      expect(await ask({ limit: 124, filter: { odd: true } })).toEqual([124, false, 'limit']);
     }
   });
 
@@ -186,7 +186,9 @@ describe('when local-embed misbehaves', () => {
     await service.call('PUT', '/collections/notes/documents', { documents: NOTES });
     await service.settle();
     expect((await service.call('GET', '/collections/notes')).body).toMatchObject({ failed: 1, failed_ids: ['key'], chunks: 2 });
-    expect((await service.call('POST', '/collections/notes/search', { query: 'the' })).body.complete).toBe(false);
+    expect((await service.call('POST', '/collections/notes/search', { query: 'the' })).body).toMatchObject({ complete: false, stopped_by: 'failed' });
+    // Asking for more would help first.
+    expect((await service.call('POST', '/collections/notes/search', { query: 'the', limit: 1 })).body).toMatchObject({ complete: false, stopped_by: 'limit' });
     service.embedder.poison = null;
     expect((await service.call('PUT', '/collections/notes/documents', { documents: [NOTES[0]], wait: true })).status).toBe(200);
     expect((await service.call('GET', '/collections/notes')).body).toMatchObject({ failed: 0, chunks: 3 });
@@ -207,7 +209,7 @@ describe('changed embeddings', () => {
     embedder.version = '2.0.0';
     embedder.flavour = 'b';
     // Old embeddings mean nothing now, so they must not be used.
-    expect((await call('POST', '/collections/notes/search', { query: 'spare key' })).body).toEqual({ complete: false, more: false, results: [] });
+    expect((await call('POST', '/collections/notes/search', { query: 'spare key' })).body).toEqual({ complete: false, stopped_by: 'waiting', results: [] });
     await vi.waitFor(() => expect(open).toBeDefined());
     embedder.embed = real;
     open();
@@ -391,5 +393,35 @@ describe('refusals', () => {
     const logged = JSON.stringify([...vi.mocked(console.log).mock.calls, ...vi.mocked(console.error).mock.calls]);
     expect(logged).toContain('failed');
     expect(logged).not.toContain('secret');
+  });
+});
+
+describe('problems', () => {
+  it('have a message and a fixed code', async () => {
+    const { call, embedder } = await startService();
+    await call('PUT', '/collections/notes/documents', { documents: NOTES, wait: true });
+    const file = (await call('GET', '/collections/notes/export')).text;
+    const cases = [
+      ['GET', '/nowhere', undefined, 404, 'not_found'],
+      ['GET', '/collections/none', undefined, 404, 'unknown_collection'],
+      ['DELETE', '/collections/notes/documents/none', undefined, 404, 'unknown_document'],
+      ['POST', '/collections/notes/search', {}, 400, 'invalid_request'],
+      ['POST', '/collections/notes/import', file, 409, 'collection_exists'],
+    ] as const;
+    for (const [method, url, body, status, code] of cases) expect(await call(method, url, body)).toMatchObject({ status, body: { error: expect.any(String), code } });
+    embedder.up = false;
+    expect(await call('POST', '/collections/notes/search', { query: 'key' })).toMatchObject({ status: 503, body: { code: 'embed_unavailable' } });
+    embedder.up = true;
+    embedder.ready = false;
+    expect(await call('POST', '/collections/notes/search', { query: 'key' })).toMatchObject({ status: 503, body: { code: 'model_not_downloaded' } });
+  });
+
+  it('do not include a delete that says it is JSON', async () => {
+    const { call, server } = await startService();
+    await call('PUT', '/collections/notes/documents', { documents: NOTES, wait: true });
+    const headers = { host: 'localhost', 'content-type': 'application/json' };
+    for (const url of ['/collections/notes/documents/key', '/collections/notes']) expect((await server.inject({ method: 'DELETE', url, headers })).statusCode).toBe(204);
+    const empty = await server.inject({ method: 'POST', url: '/collections/notes/search', headers });
+    expect([empty.statusCode, empty.json().code]).toEqual([400, 'invalid_request']);
   });
 });

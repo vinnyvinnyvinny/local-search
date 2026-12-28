@@ -10,7 +10,7 @@ const MAX_PHRASES = 20;
 
 type Fields = Record<string, unknown>;
 
-export const invalid = (message: string): RequestError => new RequestError(400, message);
+export const invalid = (message: string): RequestError => new RequestError(400, 'invalid_request', message);
 
 export function readFields(value: unknown, name: string): Fields {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) throw invalid(`${name} must be a JSON object`);

@@ -212,7 +212,7 @@ export class Store {
 
   get(name: string): Collection {
     const collection = this.find(name);
-    if (!collection) throw new RequestError(404, `No collection named ${name}`);
+    if (!collection) throw new RequestError(404, 'unknown_collection', `No collection named ${name}`);
     return collection;
   }
 
@@ -309,7 +309,7 @@ export class Store {
   removeDocument(name: string, docId: string): void {
     const { id } = this.get(name);
     const row = this.db.prepare('SELECT id FROM documents WHERE collection_id = ? AND doc_id = ?').get(id, docId) as { id: number } | undefined;
-    if (!row) throw new RequestError(404, 'No document with that id');
+    if (!row) throw new RequestError(404, 'unknown_document', 'No document with that id');
     this.db.prepare('DELETE FROM documents WHERE id = ?').run(row.id);
     this.held.get(id)!.delete(row.id);
   }
@@ -515,7 +515,7 @@ export class Store {
   /** Makes an import visible, in one step. */
   finishImport(imported: number, name: string, mode: 'merge' | 'replace' | null, epoch: number): void {
     const target = this.find(name);
-    if (target && !mode) throw new RequestError(409, `Collection ${name} already exists. To import into it, add ?mode=merge or ?mode=replace`);
+    if (target && !mode) throw new RequestError(409, 'collection_exists', `Collection ${name} already exists. To import into it, add ?mode=merge or ?mode=replace`);
     const final = this.transaction(() => {
       // local-embed, or the chunk settings, may have changed while the file was being read.
       const settings = this.db.prepare('SELECT chunk_size, chunk_overlap FROM collections WHERE id = ?').get(imported) as unknown as ChunkSettings;

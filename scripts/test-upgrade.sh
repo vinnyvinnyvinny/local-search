@@ -71,6 +71,8 @@ for version in $(sed -n 's/^## \([0-9.]*\)$/\1/p' CHANGELOG.md); do
   start "$published:$version"
   store >/dev/null
   ask >"$work/old"
+  # 0.5 changed what these two say, on purpose.
+  case "$version" in 0.[1-4].*) jq -c 'del(.complete?, .more?)' "$work/old" >"$work/kept" && mv "$work/kept" "$work/old" ;; esac
   curl -fsS "$url/collections/notes/export" -o "$work/export"
   stop
 

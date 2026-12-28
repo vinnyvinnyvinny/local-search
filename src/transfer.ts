@@ -154,7 +154,7 @@ export async function importFile(
   }
 
   const target = store.find(name);
-  if (target && !mode) throw new RequestError(409, `Collection ${name} already exists. To import into it, add ?mode=merge or ?mode=replace`);
+  if (target && !mode) throw new RequestError(409, 'collection_exists', `Collection ${name} already exists. To import into it, add ?mode=merge or ?mode=replace`);
   if (target && mode === 'merge') {
     if (target.chunk_size !== settings!.chunk_size || target.chunk_overlap !== settings!.chunk_overlap) reuse = false;
     settings = target;
