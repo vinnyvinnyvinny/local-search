@@ -39,7 +39,7 @@ curl http://localhost:9878/collections/notes/search -H 'Content-Type: applicatio
   -d '{ "query": "When do I put the rubbish out?" }'
 ```
 
-Every request is described in [API.md](API.md).
+Every request is described in [API.md](API.md), along with [what stays the same](API.md#what-stays-the-same) between versions.
 
 ## What to know
 
@@ -152,7 +152,10 @@ The tests use a stand-in for local-embed. To test an image with a real one:
 docker build -t local-search:dev .
 scripts/smoke-test.sh local-search:dev
 scripts/test-compose.sh local-search:dev
+scripts/test-upgrade.sh local-search:dev
 ```
+
+The last one stores data with every earlier release, and checks that the image opens it all.
 
 To run your changes beside an installed copy, on port 9978:
 

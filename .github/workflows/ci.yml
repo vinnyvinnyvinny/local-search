@@ -34,3 +34,4 @@ jobs:
       - run: docker build -t local-search:ci .
       - run: scripts/smoke-test.sh local-search:ci
       - run: scripts/test-compose.sh local-search:ci
+      - run: scripts/test-upgrade.sh local-search:ci
