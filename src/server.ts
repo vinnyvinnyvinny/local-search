@@ -11,7 +11,8 @@ import { EmbedClient, type Embedder } from './embed-client.js';
 import { RequestError } from './errors.js';
 import { keyRefusal } from './key.js';
 import { PAGE } from './page.js';
-import { invalid, readDocuments, readCheck, readName, readSearch, readSettings } from './input.js';
+import { invalid, readCheck, readDocuments, readListing, readName, readSearch, readSettings, readSimilar } from './input.js';
+import { flatten } from './map.js';
 import { Store, type Collection, type Hit } from './store.js';
 import { exportLines, importFile } from './transfer.js';
 import { sharedWords, words } from './words.js';
@@ -27,6 +28,9 @@ const SHUTDOWN_LIMIT_MS = 25_000;
 
 // How many of the closest documents a check compares word by word.
 const CHECK_CANDIDATES = 200;
+
+// The most documents on a map. Drawing it up holds up other requests, so this keeps it to about a second.
+const MAP_LIMIT = 2000;
 
 const MB = 1024 * 1024;
 const round = (score: number): number => Math.round(score * 10_000) / 10_000;
@@ -154,6 +158,45 @@ export async function buildServer({ embedder: givenEmbedder, waitMs = WAIT_MS, .
     store.removeDocument(request.params.name, request.params['*']);
     worker.wake();
     return reply.status(204).send();
+  });
+
+  // ── Looking at what is stored ─────────────────────────────────────────────
+
+  // A POST, so that what is looked for stays out of addresses, which proxies may log.
+  server.post<Named>('/collections/:name/documents/list', async request => {
+    const listing = readListing(request.body);
+    const { total, documents, more } = store.list(store.get(request.params.name).id, listing);
+    return { complete: !more, ...(more && { stopped_by: 'limit', next: documents.at(-1)!.id }), total, documents };
+  });
+
+  server.get<{ Params: { name: string; '*': string }; Querystring: { embeddings?: string } }>('/collections/:name/documents/*', async request => {
+    const { embeddings = 'false' } = request.query;
+    if (embeddings !== 'true' && embeddings !== 'false') throw invalid('embeddings must be true or false');
+    const { stored, chunks: _count, ...document } = store.document(store.get(request.params.name).id, request.params['*']);
+    return {
+      ...document,
+      ...(stored.length > 0 && { model: store.identity()?.model, dimensions: stored[0]!.vector.length }),
+      chunks: stored.map(({ text, vector }) => ({ text, ...(embeddings === 'true' && { embedding: Array.from(vector) }) })),
+    };
+  });
+
+  server.post<Named>('/collections/:name/similar', async request => {
+    const { id, chunk, limit } = readSimilar(request.body);
+    const collection = store.get(request.params.name);
+    const { stored } = store.document(collection.id, id);
+    if (stored.length === 0) throw new RequestError(409, 'not_embedded', 'That document has no embeddings yet');
+    if (chunk >= stored.length) throw invalid(`chunk must be from 0 to ${stored.length - 1} for this document`);
+    // One extra for the document itself, and one that shows whether there are more.
+    const hits = store.nearest(collection.id, stored[chunk]!.vector, limit + 2, {}).filter(hit => hit.id !== id);
+    const results = hits.slice(0, limit).map(({ id: other, labels, chunkId, score }) => ({ id: other, chunk: store.chunkText(chunkId), score: round(score), labels }));
+    return { ...completeness(collection, hits.length > limit), results };
+  });
+
+  server.get<Named>('/collections/:name/map', async request => {
+    const collection = store.get(request.params.name);
+    const { documents, more } = store.averages(collection.id, MAP_LIMIT);
+    const { points, kept } = flatten(documents.map(({ vector }) => vector));
+    return { ...completeness(collection, more), kept: round(kept), points: documents.map(({ id, labels }, i) => ({ id, x: round(points[i]!.x), y: round(points[i]!.y), labels })) };
   });
 
   // ── Searching ─────────────────────────────────────────────────────────────

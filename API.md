@@ -10,7 +10,7 @@ Bodies are JSON. Errors look like `{ "error": "What went wrong", "code": "unknow
 | `401` | `invalid_api_key` | The service has an `API_KEY`, and the request didn't send it. Every request except `GET /` and `GET /health` needs it, as `Authorization: Bearer YOUR_KEY` |
 | `403` | `forbidden` | The `Host` or `Origin` isn't allowed: see `ALLOWED_HOSTS` |
 | `404` | `unknown_collection`, `unknown_document`, `not_found` | No such collection, document or address |
-| `409` | `collection_exists`, `import_in_progress` | The collection already exists, or another import is running |
+| `409` | `collection_exists`, `import_in_progress`, `not_embedded` | The collection already exists, another import is running, or the document has no embeddings yet |
 | `413` | `file_too_large` for an import, otherwise `invalid_request` | The request is too large |
 | `500` | `internal_error` | Something else went wrong. The service's log says more |
 | `503` | `model_not_downloaded`, `embed_unavailable` | local-embed has no model yet, can't be reached, or refused the key. Try again later |
@@ -38,6 +38,7 @@ Anything that would break an app written for 1.0.0 waits for 2.0.0. That covers:
 - The database file itself. Use the API or an export to read your data, not the file.
 - **The order of search results, and the scores.** They can improve, and a new local-embed or model changes them too. Don't rely on an exact score.
 - Exactly where long text is split into chunks.
+- Where documents are on [the map](#get-collectionsnamemap).
 
 **Going back to an older version isn't promised.** It may refuse to open data that a newer one has used. Export your collections before updating if you may want to go back.
 
@@ -106,6 +107,65 @@ The status is `200` if they are all searchable, and `202` if not yet. `queued` c
 ### DELETE /collections/:name/documents/:id
 
 Answers `204`. Encode special characters in the id, as in any web address.
+
+## Looking at what is stored
+
+The browser page's Documents and Map tabs use these. None of them needs local-embed.
+
+### POST /collections/:name/documents/list
+
+Lists documents in order of id, including ones that can't be searched yet. Everything in the body is optional.
+
+```json
+{ "match": "tuesday", "state": "ready", "filter": { "area": "home" }, "limit": 100, "after": "bins" }
+```
+
+- `match`: part of the id or the text. Ignores capitals in English letters only.
+- `state`: `ready`, `waiting` (to be embedded) or `failed`.
+- `filter`: works as for a search.
+- `limit`: 1 to 1,000. The default is 100.
+- `after`: to go on from an earlier answer, send its `next`.
+
+```json
+{ "complete": false, "stopped_by": "limit", "next": "bins", "total": 3, "documents": [
+  { "id": "bins", "state": "ready", "characters": 31, "chunks": 1, "labels": { "area": "home" }, "start": "Bins go out on Tuesday evening." }
+] }
+```
+
+- `total`: how many match, on all pages together.
+- `start`: the first 200 characters of the text.
+- `problem`: why the last try at embedding it went wrong, if it did. A restart forgets this, and tries again.
+
+### GET /collections/:name/documents/:id
+
+One document, with the chunks that searches look at. Add `?embeddings=true` for each chunk's `embedding`, as a list of numbers.
+
+```json
+{ "id": "bins", "state": "ready", "characters": 31, "labels": { "area": "home" }, "text": "Bins go out on Tuesday evening.",
+  "model": "nomic-embed-text-v1.5", "dimensions": 768, "chunks": [ { "text": "Bins go out on Tuesday evening." } ] }
+```
+
+While new text is waiting, `chunks` can still be those of the old text, because searches use them until the new ones are ready.
+
+### POST /collections/:name/similar
+
+The documents closest in meaning to one chunk of a stored document. Chunks are counted from 0, which is the default.
+
+```json
+{ "id": "bins", "chunk": 0, "limit": 5 }
+```
+
+Answers as a search does, without `words`. The document itself is left out.
+
+### GET /collections/:name/map
+
+A flat picture of the embeddings, with documents of similar meaning usually close together. It has up to 2,000 documents, taken evenly from all of them if there are more.
+
+```json
+{ "complete": true, "kept": 0.16, "points": [ { "id": "bins", "x": 0.2113, "y": -0.0841, "labels": { "area": "home" } } ] }
+```
+
+`kept` is how much of the embeddings' differences the picture shows, from 0 to 1. It is often low, so use `similar` to find what is really close.
 
 ## Searching
 

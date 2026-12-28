@@ -16,7 +16,7 @@ docker compose up -d
 
 This also starts a local-embed, which downloads its model (about 138 MB) the first time. Until `curl http://localhost:9878/health` says `"model_ready": true`, searches answer with error 503.
 
-To try it in your browser, open [http://localhost:9878](http://localhost:9878). To use it from code, carry on below.
+To try it in your browser, or see what is stored, open [http://localhost:9878](http://localhost:9878). To use it from code, carry on below.
 
 If your app runs in Docker Compose, [local-ai-kit](https://github.com/vinnyvinnyvinny/local-ai-kit) can put this inside it.
 
