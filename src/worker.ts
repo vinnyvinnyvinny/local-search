@@ -65,7 +65,7 @@ export class Worker {
 
   private async compareEmbeddings(): Promise<void> {
     const { version, ready } = await this.embedder.status();
-    if (!ready) throw new EmbedUnavailable('local-embed has not finished downloading its model');
+    if (!ready) throw new EmbedUnavailable('local-embed has not finished downloading its model', 'model_not_downloaded');
     const known = this.store.identity();
     if (known?.version === version && this.checkedSinceStart) return;
 

@@ -50,24 +50,31 @@ export async function buildServer({ embedder: givenEmbedder, waitMs = WAIT_MS, .
   }
   const server = Fastify({ logger: false, bodyLimit: config.maxRequestMb * MB });
 
+  // Some HTTP helpers say that every request is JSON, even one with nothing in it, such as a delete.
+  const parseJson = server.getDefaultJsonParser('error', 'error');
+  server.addContentTypeParser('application/json', { parseAs: 'string' }, (request, body, done) => {
+    if (body.length === 0) done(null, undefined);
+    else void parseJson(request, body as string, done);
+  });
+
   server.addHook('onRequest', async (request, reply) => {
     const reason = refusalReason(request.headers.host, request.headers.origin, config.allowedHosts);
-    if (reason) throw new RequestError(403, reason);
+    if (reason) throw new RequestError(403, 'forbidden', reason);
     const needsKey = keyRefusal(config.apiKey, request.routeOptions.url, request.headers.authorization);
     if (needsKey) {
       reply.header('www-authenticate', 'Bearer');
-      throw new RequestError(401, needsKey);
+      throw new RequestError(401, 'invalid_api_key', needsKey);
     }
   });
 
   server.setErrorHandler((err: FastifyError | RequestError, _request, reply) => {
-    if (err instanceof RequestError) return reply.status(err.status).send({ error: err.message });
+    if (err instanceof RequestError) return reply.status(err.status).send({ error: err.message, code: err.code });
     // Fastify's own refusals, such as for a body that is not JSON.
-    if ('statusCode' in err && err.statusCode && err.statusCode < 500) return reply.status(err.statusCode).send({ error: err.message });
+    if ('statusCode' in err && err.statusCode && err.statusCode < 500) return reply.status(err.statusCode).send({ error: err.message, code: 'invalid_request' });
     console.error(`[search] ${err.message}`);
-    return reply.status(500).send({ error: 'Something went wrong. The service log says more' });
+    return reply.status(500).send({ error: 'Something went wrong. The service log says more', code: 'internal_error' });
   });
-  server.setNotFoundHandler((_request, reply) => reply.status(404).send({ error: 'Unknown address' }));
+  server.setNotFoundHandler((_request, reply) => reply.status(404).send({ error: 'Unknown address', code: 'not_found' }));
 
   // Logs must never include document text, questions or ids.
   server.addHook('onResponse', async (request: FastifyRequest, reply: FastifyReply) => {
@@ -91,9 +98,11 @@ export async function buildServer({ embedder: givenEmbedder, waitMs = WAIT_MS, .
       ...(counts.failed > 0 && { failed_ids: store.failedIds(collection.id) }),
     };
   };
-  const isComplete = (collection: Collection): boolean => {
+  /** Whether an answer has every match. If not, says what to do something about first: wait, ask for more, or look at what failed. */
+  const completeness = (collection: Collection, limited: boolean) => {
     const { waiting, failed } = store.counts(collection.id);
-    return waiting + failed === 0;
+    const reason = waiting > 0 ? 'waiting' : limited ? 'limit' : failed > 0 ? 'failed' : null;
+    return { complete: reason === null, ...(reason !== null && { stopped_by: reason }) };
   };
 
   // ── Service ───────────────────────────────────────────────────────────────
@@ -159,7 +168,7 @@ export async function buildServer({ embedder: givenEmbedder, waitMs = WAIT_MS, .
     const results = hits
       .slice(0, limit)
       .map(({ id, labels, chunkId, score, words: share }) => ({ id, chunk: store.chunkText(chunkId), score: round(score), words: round(share), labels }));
-    return { complete: isComplete(collection), more: hits.length > limit, results };
+    return { ...completeness(collection, hits.length > limit), results };
   });
 
   server.post<Named>('/collections/:name/check', async request => {
@@ -184,7 +193,7 @@ export async function buildServer({ embedder: givenEmbedder, waitMs = WAIT_MS, .
       })
       .sort((a, b) => order(b) - order(a));
     const all = [...matches, ...near];
-    return { complete: isComplete(collection), more: all.length > limit, matches: all.slice(0, limit) };
+    return { ...completeness(collection, all.length > limit), matches: all.slice(0, limit) };
   });
 
   // ── Export and import ─────────────────────────────────────────────────────
@@ -208,8 +217,8 @@ export async function buildServer({ embedder: givenEmbedder, waitMs = WAIT_MS, .
       const name = readName(request.params.name);
       const { mode = null } = request.query;
       if (mode !== null && mode !== 'merge' && mode !== 'replace') throw invalid('mode must be merge or replace');
-      if (!mode && store.find(name)) throw new RequestError(409, `Collection ${name} already exists. To import into it, add ?mode=merge or ?mode=replace`);
-      if (importing) throw new RequestError(409, 'Another import is running. Try again when it has finished');
+      if (!mode && store.find(name)) throw new RequestError(409, 'collection_exists', `Collection ${name} already exists. To import into it, add ?mode=merge or ?mode=replace`);
+      if (importing) throw new RequestError(409, 'import_in_progress', 'Another import is running. Try again when it has finished');
       importing = true;
       const file = join(config.dataDir, `import-${randomUUID()}.tmp`);
       try {
@@ -217,7 +226,7 @@ export async function buildServer({ embedder: givenEmbedder, waitMs = WAIT_MS, .
         const limit = new Transform({
           transform(chunk: Buffer, _encoding, done) {
             bytes += chunk.length;
-            if (bytes > config.maxImportMb * MB) done(new RequestError(413, `The file is over ${config.maxImportMb} MB. SEARCH_MAX_IMPORT_MB can raise this`));
+            if (bytes > config.maxImportMb * MB) done(new RequestError(413, 'file_too_large', `The file is over ${config.maxImportMb} MB. SEARCH_MAX_IMPORT_MB can raise this`));
             else done(null, chunk);
           },
         });

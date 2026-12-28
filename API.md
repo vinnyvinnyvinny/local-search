@@ -2,17 +2,44 @@
 
 Base URL: `http://localhost:9878`
 
-Bodies are JSON. Errors look like `{ "error": "What went wrong" }`. Misspelt field names are refused, not ignored.
+Bodies are JSON. Errors look like `{ "error": "What went wrong", "code": "unknown_collection" }`. The message is for people, and `code` is for your app. Misspelt field names are refused, not ignored.
 
-| Status | Meaning |
-|---|---|
-| `400` | Something in the request is wrong |
-| `401` | The service has an `API_KEY`, and the request didn't send it. Every request except `GET /` and `GET /health` needs it, as `Authorization: Bearer YOUR_KEY` |
-| `403` | The `Host` or `Origin` isn't allowed: see `ALLOWED_HOSTS` |
-| `404` | No such collection or document |
-| `409` | The collection already exists, or another import is running |
-| `413` | The request is too large |
-| `503` | local-embed can't be reached, refused the key, or has no model yet. Try again later |
+| Status | `code` | Meaning |
+|---|---|---|
+| `400` | `invalid_request` | Something in the request is wrong |
+| `401` | `invalid_api_key` | The service has an `API_KEY`, and the request didn't send it. Every request except `GET /` and `GET /health` needs it, as `Authorization: Bearer YOUR_KEY` |
+| `403` | `forbidden` | The `Host` or `Origin` isn't allowed: see `ALLOWED_HOSTS` |
+| `404` | `unknown_collection`, `unknown_document`, `not_found` | No such collection, document or address |
+| `409` | `collection_exists`, `import_in_progress` | The collection already exists, or another import is running |
+| `413` | `file_too_large` for an import, otherwise `invalid_request` | The request is too large |
+| `500` | `internal_error` | Something else went wrong. The service's log says more |
+| `503` | `model_not_downloaded`, `embed_unavailable` | local-embed has no model yet, can't be reached, or refused the key. Try again later |
+
+## What stays the same
+
+**This is the promise from version 1.0.0 on.** Until then, a new version can still change anything here, and the [changelog](CHANGELOG.md) says so.
+
+Anything that would break an app written for 1.0.0 waits for 2.0.0. That covers:
+
+- **Requests:** their addresses, fields, defaults and limits. A limit can go up, but not down.
+- **Answers:** their fields and what they mean, and the statuses and codes in the table above.
+- **Settings:** the names and defaults in the README's [Settings](README.md#settings), port 9878, and the `/data` folder in the Docker image.
+- **Your data:** a new version opens what any older one stored, and imports any older one's exported files. If embeddings have to be made again, it does that by itself.
+
+**Versions such as 1.1.0 can add things,** so write your app to allow for them:
+
+- Answers can have new fields. Ignore any you don't know.
+- Requests can have new optional fields, and there can be new addresses.
+
+**These can change at any time:**
+
+- The wording of error messages. Go by `code`.
+- The browser page, the logs, speed and memory use.
+- The database file itself. Use the API or an export to read your data, not the file.
+- **The order of search results, and the scores.** They can improve, and a new local-embed or model changes them too. Don't rely on an exact score.
+- Exactly where long text is split into chunks.
+
+**Going back to an older version isn't promised.** It may refuse to open data that a newer one has used. Export your collections before updating if you may want to go back.
 
 ## Collections
 
@@ -20,7 +47,7 @@ A collection is a separate set of documents. It is created when first used. Name
 
 ### GET /collections
 
-Lists every collection, each as below.
+Answers `{ "collections": [ … ] }`, with each collection as below.
 
 ### GET /collections/:name
 
@@ -65,6 +92,8 @@ Adds documents, or replaces those with the same `id`.
 }
 ```
 
+- `id`: text of 1 to 512 characters. Capitals and spaces matter.
+- `text`: can't be empty.
 - `labels` (optional): text, numbers, true or false, or lists of those.
 - `wait` (optional): answer once these documents are searchable, or after 30 seconds.
 
@@ -93,7 +122,7 @@ Answers `204`. Encode special characters in the id, as in any web address.
 - `limit` (optional): 1 to 1,000. The default is 5.
 
 ```json
-{ "complete": true, "more": false, "results": [
+{ "complete": true, "results": [
   { "id": "bins", "chunk": "Bins go out on Tuesday evening.", "score": 0.7812, "words": 0.1034, "labels": { "area": "home", "tags": ["weekly"] } }
 ] }
 ```
@@ -105,9 +134,15 @@ Each document appears once, with its best chunk. Results are in order of `score 
 
 Matching ignores capitals and accents, and only finds whole words: `zoe` finds `Zoë`, but `bin` doesn't find `bins`. Punctuation separates words, so in `contains`, `87-AX2` means `87` followed by `AX2`. Chinese, Japanese and Thai are written without spaces, so words in them are rarely matched. Only the first 100 different words of a question count.
 
-`complete` is `false` while the collection has documents that are waiting or failed.
+**`complete` says whether you have every match.** If it is `false`, `stopped_by` says what to do about first:
 
-`more` is `true` if `limit` left out other documents. There is no minimum score, so without `filter`, `ids` or `contains` that is any collection with more than `limit` searchable documents.
+| `stopped_by` | Why some may be missing | What to do |
+|---|---|---|
+| `waiting` | The collection has text that is still being embedded | Ask again soon |
+| `limit` | `limit` left some out | Raise `limit`, if you want them |
+| `failed` | Some documents couldn't be embedded | See `failed_ids` in [the collection](#get-collectionsname) |
+
+There is no minimum score, so without `filter`, `ids` or `contains`, every searchable document is a match. If you only want the best few, `"stopped_by": "limit"` is normal.
 
 ### POST /collections/:name/check
 
@@ -117,10 +152,10 @@ Finds entries that may already say the same thing as a new text.
 { "text": "The bins are collected on Tuesdays", "filter": { "area": "home" }, "limit": 5, "shared_words_weight": 0.15 }
 ```
 
-`filter`, `ids`, `limit` and `more` work as for a search. The text must fit in one chunk.
+`filter`, `ids`, `limit`, `complete` and `stopped_by` work as for a search. The text must fit in one chunk.
 
 ```json
-{ "complete": true, "more": false, "matches": [
+{ "complete": true, "matches": [
   { "id": "bins", "chunk": "Bins go out on Tuesday evening.", "exact": false, "score": 0.8421, "shared_words": 0.5, "labels": { "area": "home" } }
 ] }
 ```
@@ -156,7 +191,7 @@ Send an exported file as the body. The name doesn't have to be the one it was ex
 ## GET /health
 
 ```json
-{ "status": "ok", "version": "0.4.0", "model_ready": true, "waiting": 0 }
+{ "status": "ok", "version": "0.5.0", "model_ready": true, "waiting": 0 }
 ```
 
 `model_ready` says whether local-embed can be used. `waiting` counts documents to be embedded in all collections. `status` is `ok` either way.

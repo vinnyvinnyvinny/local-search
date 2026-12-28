@@ -175,7 +175,7 @@ function showCollections(choose) {
 function showResults(name, answer) {
   const hits = answer.results || answer.matches;
   const parts = [];
-  if (!answer.complete) parts.push(make('p', 'muted', 'Some documents are not searchable yet, so this may be missing some.'));
+  if (answer.stopped_by === 'waiting' || answer.stopped_by === 'failed') parts.push(make('p', 'muted', 'Some documents are not searchable yet, so this may be missing some.'));
   if (hits.length === 0) parts.push(make('p', 'muted', 'Nothing found.'));
   for (const hit of hits) {
     const box = make('div', 'hit');

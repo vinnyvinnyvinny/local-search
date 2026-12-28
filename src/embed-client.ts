@@ -2,8 +2,8 @@ import { RequestError } from './errors.js';
 
 /** local-embed can't be reached, or has no model yet. Worth trying again later. */
 export class EmbedUnavailable extends RequestError {
-  constructor(message: string) {
-    super(503, message);
+  constructor(message: string, code: 'model_not_downloaded' | 'embed_unavailable' = 'embed_unavailable') {
+    super(503, code, message);
   }
 }
 
@@ -78,7 +78,7 @@ export class EmbedClient implements Embedder {
       body: JSON.stringify({ input: text, task, encoding_format: 'base64' }),
     });
     if (status === 401) throw this.refused();
-    if (status === 503) throw new EmbedUnavailable('local-embed has not finished downloading its model');
+    if (status === 503) throw new EmbedUnavailable('local-embed has not finished downloading its model', 'model_not_downloaded');
     if (body?.error?.code === 'text_too_long') throw new TextTooLong('Text is too long for local-embed');
     const encoded = body?.data?.[0]?.embedding;
     if (status !== 200 || typeof encoded !== 'string') throw new Error(`local-embed answered ${status} (${body?.error?.code ?? 'no code'})`);

@@ -53,7 +53,7 @@ A collection is a separate set of documents, such as `notes` or `recipes`. It is
 ] }
 ```
 
-`complete` is `false` while some documents are still waiting to be embedded. There is no built-in score cut-off, because a good value depends on the content.
+`complete` is `false` while some documents are still waiting to be embedded. (Since 0.5, also if `limit` left some out: `stopped_by` says which.) There is no built-in score cut-off, because a good value depends on the content.
 
 ### Check: "do I already have this?"
 
