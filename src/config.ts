@@ -1,6 +1,7 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { readKeys } from './access-level.js';
+import { checkAppKeys, readAppKeys, type AppKey } from './app-keys.js';
 import { readKey } from './key.js';
 
 export interface Config {
@@ -18,6 +19,8 @@ export interface Config {
   /** Keys that local-ai-kit shares between its services. They work beside the two above. */
   sharedApiKey?: string | null;
   sharedReadApiKey?: string | null;
+  /** Keys that can only use some collections. With any, every request needs a key. */
+  appKeys?: AppKey[];
   /** Largest ordinary request, in MB. */
   maxRequestMb: number;
   /** Largest file accepted by an import, in MB. */
@@ -57,7 +60,8 @@ function webAddress(env: NodeJS.ProcessEnv, name: string, fallback: string): str
 
 /** Throws if a setting is invalid, so a mistake stops the service instead of being ignored. */
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
-  const keys = readKeys(env);
+  const keys = { ...readKeys(env), appKeys: readAppKeys(env) };
+  checkAppKeys(keys);
   return {
     port: wholeNumber(env, 'PORT', 9878, 65535),
     host: env['HOST'] || '127.0.0.1',
