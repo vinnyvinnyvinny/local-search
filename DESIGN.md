@@ -120,7 +120,7 @@ The answer says which happened, for example `"embeddings": "reused"` or `"embedd
 - Reading PDFs or web pages. Apps send plain text.
 - Matching exact words, names or codes. Search by meaning can miss these, so it is the most likely next addition.
 - Writing answers. It finds text and does not generate any.
-- Logins. As with the other services, only the app or this computer can connect by default. **Filters are not a security barrier.**
+- Logins. As with the other services, only the app or this computer can connect by default. **Filters are not a security barrier.** Since 0.9.0, [keys for some collections](README.md#keys-for-some-collections) are.
 
 ## How it works
 

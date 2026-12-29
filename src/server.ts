@@ -6,7 +6,8 @@ import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { refusalReason } from './access.js';
-import { accessOf, checkAccess, checkKeys, READS } from './access-level.js';
+import { checkKeys, READS } from './access-level.js';
+import { appOf, APPS_READ, canRead, checkAppKeys, checkRequest, describeAccess } from './app-keys.js';
 import { loadConfig, type Config } from './config.js';
 import { EmbedClient, type Embedder } from './embed-client.js';
 import { RequestError } from './errors.js';
@@ -46,6 +47,7 @@ export interface Options extends Partial<Config> {
 export async function buildServer({ embedder: givenEmbedder, waitMs = WAIT_MS, ...overrides }: Options = {}): Promise<FastifyInstance> {
   const config: Config = { ...loadConfig(), ...overrides };
   checkKeys(config);
+  checkAppKeys(config);
   const embedder = givenEmbedder ?? new EmbedClient(config.embedUrl, config.embedApiKey);
   const store = new Store(join(config.dataDir, 'local-search.db'));
   const worker = new Worker(store, embedder);
@@ -66,7 +68,7 @@ export async function buildServer({ embedder: givenEmbedder, waitMs = WAIT_MS, .
     const reason = refusalReason(request.headers.host, request.headers.origin, config.allowedHosts);
     if (reason) throw new RequestError(403, 'forbidden', reason);
     try {
-      checkAccess(config, request);
+      checkRequest(config, request);
     } catch (err) {
       if (err instanceof RequestError && err.status === 401) reply.header('www-authenticate', 'Bearer');
       throw err;
@@ -85,7 +87,8 @@ export async function buildServer({ embedder: givenEmbedder, waitMs = WAIT_MS, .
   // Logs must never include document text, questions or ids.
   server.addHook('onResponse', async (request: FastifyRequest, reply: FastifyReply) => {
     if (reply.statusCode < 400 && reply.elapsedTime < SLOW_REQUEST_MS) return;
-    console.log(`[search] ${request.method} ${request.routeOptions.url ?? '(unknown path)'} ${reply.statusCode} in ${Math.round(reply.elapsedTime)}ms`);
+    const app = appOf(config, request);
+    console.log(`[search] ${request.method} ${request.routeOptions.url ?? '(unknown path)'} ${reply.statusCode} in ${Math.round(reply.elapsedTime)}ms${app ? ` for ${app.app}` : ''}`);
   });
 
   server.addHook('onReady', async () => worker.start());
@@ -125,11 +128,14 @@ export async function buildServer({ embedder: givenEmbedder, waitMs = WAIT_MS, .
     return { status: 'ok', version: VERSION, model_ready: embed?.ready ?? false, waiting: store.waiting() };
   });
 
-  server.get('/access', READS, async request => ({ access: accessOf(config, request) }));
+  server.get('/access', APPS_READ, async request => describeAccess(config, request));
 
   // ── Collections ───────────────────────────────────────────────────────────
 
-  server.get('/collections', READS, async () => ({ collections: store.collections().map(describe) }));
+  server.get('/collections', APPS_READ, async request => {
+    const readable = canRead(config, request);
+    return { collections: store.collections().filter(({ name }) => readable(name)).map(describe) };
+  });
 
   server.get<Named>('/collections/:name', READS, async request => describe(store.get(request.params.name)));
 

@@ -24,7 +24,7 @@ ready() {
 }
 ready
 [ "$(docker exec "$name" id -u)" = 1000 ]
-curl -fsS "$url/" | grep -qF '<h1>Local Search Service</h1>'
+curl -fsS "$url/" | grep -F '<h1>Local Search Service</h1>' >/dev/null
 
 json() { curl -fsS -X "$1" "$url$2" -H 'content-type: application/json' ${3:+-d "$3"}; }
 json PUT /collections/notes/documents '{"wait": true, "documents": [

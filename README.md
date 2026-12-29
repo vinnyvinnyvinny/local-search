@@ -10,7 +10,7 @@ Search by meaning, and by exact names and words, for your app. It runs on your o
 In a new folder:
 
 ```bash
-curl -fO https://raw.githubusercontent.com/vinnyvinnyvinny/local-search/v0.8.0/docker-compose.yml
+curl -fO https://raw.githubusercontent.com/vinnyvinnyvinny/local-search/v0.9.0/docker-compose.yml
 docker compose up -d
 ```
 
@@ -78,6 +78,7 @@ Download [.env.example](.env.example), save it as `.env`, edit it, then run `doc
 | `ALLOWED_HOSTS` | none | Extra host names to accept, comma-separated |
 | `API_KEY` | none | A key that every request must send. See [API key](#api-key) |
 | `READ_API_KEY` | none | A second key that can only read. See [Read-only key](#read-only-key) |
+| `APP_KEYS` | none | Keys that only open some collections. See [Keys for some collections](#keys-for-some-collections) |
 | `EMBED_API_KEY` | none | The key for local-embed, if it has one |
 | `EMBED_READ_API_KEY` | none | local-embed's read-only key. Only used without `EMBED_API_KEY` |
 | `EMBED_URL` | the one that comes with it, or `http://localhost:9877` without Docker | Where local-embed is. It must be version 1.2.0 or newer |
@@ -110,7 +111,7 @@ curl http://localhost:9878/collections -H "Authorization: Bearer YOUR_KEY"
 The browser page asks for it, and forgets it when you close the tab. To check that it is on, the same command without the header should answer `401`.
 
 - `GET /health` and the page itself stay open, so that Docker and apps can see the service is running. Neither shows your data or the key.
-- Whoever has this key can read, change and delete every collection. For apps that only need to read, there is a [read-only key](#read-only-key).
+- Whoever has this key can read, change and delete every collection. For apps that only need to read, there is a [read-only key](#read-only-key), and for those that only need some collections, [keys of their own](#keys-for-some-collections).
 - **The key isn't encrypted on its way,** and nor is anything else. Beyond this computer, use a network you trust, or put a proxy with HTTPS in front.
 
 ### Read-only key
@@ -121,6 +122,26 @@ An app or AI agent that only looks things up can have a key that can't add, chan
 - **It can read every collection,** and copy it all with an export. It protects against damage, not against seeing things.
 - It must be different from `API_KEY`, or the service refuses to start.
 - **With only this key, and no `API_KEY`, the service is read-only for everyone.** Every request then needs it, and nobody can make changes until you set `API_KEY`.
+
+### Keys for some collections
+
+To keep apps or AI agents out of each other's collections, give each a key of its own. List them in `.env`, one on each line: a name, a key, then the collections it can use:
+
+```text
+APP_KEYS='
+recipes    KEY_1  recipes:write
+work       KEY_2  work-*:write
+assistant  KEY_3  recipes:read work-notes:read
+'
+```
+
+- **`read`** is what a read-only key can do, in that collection. **`write`** is everything, including creating and deleting it. `work-*` covers every name that starts with `work-`.
+- Any other collection answers `403`, with the code `collection_not_allowed`, whether or not it exists. `GET /collections` leaves it out.
+- `API_KEY` and `READ_API_KEY` still open every collection, so don't give those to an app that you want to limit. Every key must be different.
+- **With any app's key, every request needs a key,** even if there is no `API_KEY`.
+- To change a key without stopping the app, add a second line with the same name and a new key, move the app to it, then remove the old line. Changes count from the next `docker compose up -d`.
+- **This separates apps, not the people who use them.** If an app has several users, it must still check who can see what.
+- `/health` needs no key, and counts the documents waiting in all collections.
 
 The local-embed that comes with this can only be reached from the `local-search` network. To give it a key too, set `EMBED_API_KEY`.
 

@@ -9,7 +9,8 @@ Bodies are JSON. Errors look like `{ "error": "What went wrong", "code": "unknow
 | `400` | `invalid_request` | Something in the request is wrong |
 | `401` | `invalid_api_key` | The service has a key, and the request didn't send it. Every request except `GET /` and `GET /health` needs it, as `Authorization: Bearer YOUR_KEY` |
 | `403` | `forbidden` | The `Host` or `Origin` isn't allowed: see `ALLOWED_HOSTS` |
-| `403` | `read_only_key` | The request would change something, and was sent with the `READ_API_KEY`: see [Read-only key](README.md#read-only-key) |
+| `403` | `read_only_key` | The request would change something, and was sent with the `READ_API_KEY`: see [Read-only key](README.md#read-only-key). Or with an app's key, to a collection that it can only read |
+| `403` | `collection_not_allowed` | The app's key doesn't cover that collection, which may or may not exist: see [Keys for some collections](README.md#keys-for-some-collections) |
 | `404` | `unknown_collection`, `unknown_document`, `not_found` | No such collection, document or address |
 | `409` | `collection_exists`, `import_in_progress`, `not_embedded` | The collection already exists, another import is running, or the document has no embeddings yet |
 | `413` | `file_too_large` for an import, otherwise `invalid_request` | The request is too large |
@@ -50,6 +51,8 @@ A collection is a separate set of documents. It is created when first used. Name
 ### GET /collections
 
 Answers `{ "collections": [ … ] }`, with each collection as below.
+
+With an app's key, only the collections that it can read are listed.
 
 ### GET /collections/:name
 
@@ -257,10 +260,16 @@ Send an exported file as the body. The name doesn't have to be the one it was ex
 
 `read_only` if the request was sent with the `READ_API_KEY`, and `read_write` if it can also make changes, including when the service has no key.
 
+With an app's key, `collections` says what it can use, and `access` is the most that it can do in any of them. A name that ends in `*` covers every name that starts that way:
+
+```json
+{ "access": "read_write", "collections": [ { "name": "recipes", "access": "read_write" }, { "name": "work-*", "access": "read_only" } ] }
+```
+
 ## GET /health
 
 ```json
-{ "status": "ok", "version": "0.8.0", "model_ready": true, "waiting": 0 }
+{ "status": "ok", "version": "0.9.0", "model_ready": true, "waiting": 0 }
 ```
 
 `model_ready` says whether local-embed can be used. `waiting` counts documents to be embedded in all collections. `status` is `ok` either way.

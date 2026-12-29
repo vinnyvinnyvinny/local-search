@@ -74,7 +74,7 @@ summary{cursor:pointer;font-size:13px;color:var(--text-muted)}
 .tip{position:absolute;max-width:240px;padding:6px 10px;border:1px solid var(--border);border-radius:6px;background:var(--bg);font-size:12px;line-height:1.4;pointer-events:none;overflow-wrap:anywhere}
 .legend{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12px;color:var(--text-muted);margin-top:8px}
 .legend i{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px}
-[hidden],.read-only .write{display:none!important}
+[hidden],.read-only .write,.read-only-here .here{display:none!important}
 </style>
 </head>
 <body>${KEY_FORM}
@@ -181,6 +181,10 @@ summary{cursor:pointer;font-size:13px;color:var(--text-muted)}
 const $ = id => document.getElementById(id);
 const at = name => '/collections/' + encodeURIComponent(name);
 let collections = [];
+/** Whether the key can change a collection. An app's key may only change some of them. */
+let access = {};
+const canChange = name => !access.collections ? access.access !== 'read_only'
+  : access.collections.some(each => each.access === 'read_write' && (each.name.endsWith('*') ? name.startsWith(each.name.slice(0, -1)) : each.name === name));
 
 async function call(method, url, body) {
   const response = await fetch(url, { method, body, headers: typeof body === 'string' ? { 'content-type': 'application/json' } : {} });
@@ -204,14 +208,16 @@ const count = (n, word) => n.toLocaleString() + ' ' + word + (n === 1 ? '' : 's'
 
 async function refresh() {
   try {
-    const [health, list, access] = await Promise.all([call('GET', '/health'), call('GET', '/collections'), call('GET', '/access')]);
-    // A read-only key can't use anything marked "write", so that is hidden.
+    const [health, list, allowed] = await Promise.all([call('GET', '/health'), call('GET', '/collections'), call('GET', '/access')]);
+    // A read-only key can't use anything marked "write", so that is hidden. "here" is for changes to the chosen collection.
+    access = allowed;
     const readOnly = access.access === 'read_only';
     document.body.classList.toggle('read-only', readOnly);
     $('version').textContent = 'v' + health.version;
     $('dot').className = 'dot ' + (health.model_ready ? 'ok' : 'warn');
     $('status').textContent = !health.model_ready ? 'Waiting for local-embed' : health.waiting ? 'Embedding ' + count(health.waiting, 'document') : readOnly ? 'Read only' : 'Ready';
     collections = list.collections;
+    if ($('target').value === 'notes' && !canChange('notes')) $('target').value = access.collections?.find(each => each.access === 'read_write')?.name.replace('*', '') ?? 'notes';
     const before = $('counts').textContent;
     showCollections();
     if ($('counts').textContent !== before) changed();
@@ -232,6 +238,7 @@ function showCollections(choose) {
   $('chooser').hidden = names.length === 0;
   $('none').hidden = names.length > 0;
   const current = collections.find(c => c.name === select.value);
+  document.body.classList.toggle('read-only-here', Boolean(current) && !canChange(current.name));
   $('counts').textContent = !current ? '' : count(current.documents, 'document') + ' in ' + count(current.chunks, 'chunk') +
     (current.waiting ? ', ' + current.waiting.toLocaleString() + ' waiting to be embedded' : '') +
     (current.failed ? ', ' + current.failed.toLocaleString() + ' that could not be embedded' : '') + '.';
@@ -246,7 +253,7 @@ function showResults(name, answer) {
   for (const hit of hits) {
     const box = make('div', 'hit');
     const head = make('div', 'hit-head');
-    const remove = make('button', 'btn quiet write', 'Remove');
+    const remove = make('button', 'btn quiet write here', 'Remove');
     remove.setAttribute('aria-label', 'Remove ' + hit.id);
     const look = make('button', 'btn quiet', 'Look inside');
     look.setAttribute('aria-label', 'Look inside ' + hit.id);

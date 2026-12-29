@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.0
+
+- Keys that only open some collections. `APP_KEYS` lists your apps, each with its own key and the collections it can read or change: see [Keys for some collections](README.md#keys-for-some-collections). With Docker, download the new `docker-compose.yml`: older ones don't pass it on.
+- With such a key, `GET /collections` lists only what it can read, `GET /access` says what it can use, and anything else answers `403`, with the new code `collection_not_allowed`. The other keys work as before.
+- The log names the app whose request was slow or refused.
+
 ## 0.8.0
 
 - In [local-ai-kit](https://github.com/vinnyvinnyvinny/local-ai-kit), the keys that all the tools share now work here even if this tool has its own. Before, its own replaced them. Outside the kit, nothing changes.
