@@ -9,6 +9,9 @@ const start = (options: Options) => buildServer({ embedder: new FakeEmbedder(), 
 /** Something that stores a little, and so creates the collection. */
 const STORE = { method: 'PUT', path: '/documents', body: { documents: [{ id: 'a', text: 'Hello' }] } } as const;
 
+const TOOL = 'search';
+const OTHER = 'graph';
+
 // From here on, this file is the same in local-graph and local-search.
 
 const APPS = `
@@ -27,7 +30,7 @@ afterEach(async () => {
 });
 async function open(options: Options = {}): Promise<void> {
   vi.spyOn(console, 'log').mockImplementation(() => {});
-  server = await start({ apiKey: 'main-key', readApiKey: 'reader-key', allowedHosts: [], appKeys: parseAppKeys('APP_KEYS', APPS), ...options });
+  server = await start({ apiKey: 'main-key', readApiKey: 'reader-key', allowedHosts: [], appKeys: parseAppKeys('COLLECTION_KEYS', APPS, TOOL), ...options });
 }
 async function ask(key: string | null, method: Method, url: string, body?: unknown) {
   const response = await server!.inject({ method, url, headers: { ...(key && { authorization: `Bearer ${key}` }), ...(body !== undefined && { 'content-type': 'application/json' }) }, ...(body !== undefined && { payload: JSON.stringify(body) }) });
@@ -126,13 +129,44 @@ describe("apps' keys", () => {
   });
 });
 
+describe('access that differs between the tools', () => {
+  const lists = `
+both      both-key      ${TOOL}/notes:read ${OTHER}/notes:write
+more      more-key      notes:read ${TOOL}/notes:write
+elsewhere elsewhere-key ${OTHER}/notes:write
+`;
+
+  it('only counts what is for this one', async () => {
+    await open({ appKeys: parseAppKeys('COLLECTION_KEYS', lists, TOOL) });
+    await store('main-key', 'notes');
+    expect((await ask('both-key', 'GET', '/access')).body).toEqual({ access: 'read_only', collections: [{ name: 'notes', access: 'read_only' }] });
+    expect(await names('both-key')).toEqual(['notes']);
+    expect((await store('both-key', 'notes')).body.code).toBe('read_only_key');
+    expect((await store('more-key', 'notes')).status).toBeLessThan(300);
+  });
+
+  it('gives nothing to an app that can only use the other one', async () => {
+    await open({ appKeys: parseAppKeys('COLLECTION_KEYS', lists, TOOL) });
+    await store('main-key', 'notes');
+    expect((await ask('elsewhere-key', 'GET', '/access')).body).toEqual({ access: 'read_only', collections: [] });
+    expect(await names('elsewhere-key')).toEqual([]);
+    for (const { method, url } of inCollections) expect((await ask('elsewhere-key', method, at(url, 'notes'))).body.code).toBe('collection_not_allowed');
+  });
+
+  it('closes the service even if every app is for the other one', async () => {
+    await open({ apiKey: null, readApiKey: null, appKeys: parseAppKeys('COLLECTION_KEYS', `a a-key ${OTHER}/notes:write`, TOOL) });
+    expect((await ask(null, 'GET', '/collections')).status).toBe(401);
+    expect((await store('a-key', 'notes')).status).toBe(403);
+  });
+});
+
 describe('the settings', () => {
   it('are read line by line, and an app can have two keys', () => {
-    expect(parseAppKeys('APP_KEYS', '\r\n a  k1  x:read  y-*:write \r\n\n# note\na k2 *:read')).toEqual([
+    expect(parseAppKeys('COLLECTION_KEYS', '\r\n a  k1  x:read  y-*:write \r\n\n# note\na k2 *:read', TOOL)).toEqual([
       { app: 'a', key: 'k1', grants: [{ collection: 'x', access: 'read_only' }, { collection: 'y-*', access: 'read_write' }] },
       { app: 'a', key: 'k2', grants: [{ collection: '*', access: 'read_only' }] },
     ]);
-    for (const none of [undefined, '']) expect(parseAppKeys('APP_KEYS', none)).toEqual([]);
+    for (const none of [undefined, '']) expect(parseAppKeys('COLLECTION_KEYS', none, TOOL)).toEqual([]);
   });
 
   it.each([
@@ -142,6 +176,9 @@ describe('the settings', () => {
     ['a hush x', ':read or :write'],
     ['a hush x:admin', ':read or :write'],
     ['a hush *x:read', ':read or :write'],
+    ['a hush speak/x:read', ':read or :write'],
+    ['a hush graph/:read', ':read or :write'],
+    ['a graph/x:read', 'the key is missing'],
     ['a hush x*y:read', ':read or :write'],
     ['a hush x:read,y:read', ':read or :write'],
     ['a/b hush x:read', "the app's name"],
@@ -149,23 +186,31 @@ describe('the settings', () => {
     ['\n', 'has no apps'],
     ['# a hush x:read', 'has no apps'],
   ])('refuse %j, without repeating the key', (value, reason) => {
-    expect(() => parseAppKeys('APP_KEYS', value)).toThrow(reason);
-    expect(() => parseAppKeys('APP_KEYS', value)).not.toThrow(/hush/);
+    expect(() => parseAppKeys('COLLECTION_KEYS', value, TOOL)).toThrow(reason);
+    expect(() => parseAppKeys('COLLECTION_KEYS', value, TOOL)).not.toThrow(/hush/);
   });
 
   it('refuse a key that is used twice', () => {
-    const appKeys = parseAppKeys('APP_KEYS', 'a hush x:read');
-    for (const other of ['apiKey', 'readApiKey', 'sharedApiKey', 'sharedReadApiKey']) expect(() => checkAppKeys({ apiKey: null, readApiKey: null, appKeys, [other]: 'hush' })).toThrow(/^The key of a in APP_KEYS must be different(?!.*hush)/);
-    expect(() => loadConfig({ APP_KEYS: 'a hush x:read\nb hush y:read' })).toThrow(/must be different/);
-    expect(() => loadConfig({ API_KEY: 'hush', APP_KEYS: 'a hush x:read' })).toThrow(/must be different/);
-    expect(loadConfig({ API_KEY: 'main', APP_KEYS: 'a hush x:read' }).appKeys).toHaveLength(1);
+    const appKeys = parseAppKeys('COLLECTION_KEYS', 'a hush x:read', TOOL);
+    for (const other of ['apiKey', 'readApiKey', 'sharedApiKey', 'sharedReadApiKey']) expect(() => checkAppKeys({ apiKey: null, readApiKey: null, appKeys, [other]: 'hush' })).toThrow(/^The key of a in COLLECTION_KEYS must be different(?!.*hush)/);
+    expect(() => loadConfig({ COLLECTION_KEYS: 'a hush x:read\nb hush y:read' })).toThrow(/must be different/);
+    expect(() => loadConfig({ API_KEY: 'hush', COLLECTION_KEYS: 'a hush x:read' })).toThrow(/must be different/);
+    expect(loadConfig({ API_KEY: 'main', COLLECTION_KEYS: 'a hush x:read' }).appKeys).toHaveLength(1);
   });
 
   it("add the kit's shared list to its own, but not if that is empty", () => {
-    const apps = (APP_KEYS: string, SHARED_APP_KEYS: string) => readAppKeys({ APP_KEYS, SHARED_APP_KEYS }).map(({ app }) => app);
+    const apps = (COLLECTION_KEYS: string, SHARED_COLLECTION_KEYS: string) => readAppKeys({ COLLECTION_KEYS, SHARED_COLLECTION_KEYS }, TOOL).map(({ app }) => app);
     expect(apps('a k1 x:read', 'b k2 x:read')).toEqual(['a', 'b']);
     expect(apps('b k2 x:read', 'b k2 x:read')).toEqual(['b']);
     expect(apps('', 'b k2 x:read')).toEqual([]);
     expect(apps('a k1 x:read', '')).toEqual(['a']);
+  });
+
+  it('can have their old names, and the new ones win', () => {
+    const apps = (env: Record<string, string>) => readAppKeys(env, TOOL).map(({ app }) => app);
+    expect(apps({ APP_KEYS: 'a k1 x:read', SHARED_APP_KEYS: 'b k2 x:read' })).toEqual(['a', 'b']);
+    expect(apps({ COLLECTION_KEYS: '', APP_KEYS: 'a k1 x:read' })).toEqual(['a']);
+    expect(apps({ COLLECTION_KEYS: 'c k3 x:read', APP_KEYS: 'a k1 x:read' })).toEqual(['c']);
+    expect(() => apps({ APP_KEYS: 'a hush' })).toThrow(/^APP_KEYS, line 1/);
   });
 });

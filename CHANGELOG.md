@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.10.0
+
+- `APP_KEYS` is now called `COLLECTION_KEYS`, as it says what the keys open. The old name still works. With Docker, download the new `docker-compose.yml` before using the new name: older ones don't pass it on, which can leave the service open.
+- A list that local-graph and local-search share can now give an app different access in each: `graph/recipes:read` only counts in local-graph, and `search/recipes:write` only in local-search. Without either, it counts in both, as before.
+
 ## 0.9.0
 
 - Keys that only open some collections. `APP_KEYS` lists your apps, each with its own key and the collections it can read or change: see [Keys for some collections](README.md#keys-for-some-collections). With Docker, download the new `docker-compose.yml`: older ones don't pass it on.
