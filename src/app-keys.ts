@@ -21,7 +21,7 @@ export interface AppKey {
   /** Only for people, and the log. An app can have several keys, such as while changing from one to another. */
   app: string;
   key: string;
-  /** Names of collections. One that ends in * covers every name that starts that way. */
+  /** Names of collections. One that ends in * covers every name that starts that way. Empty if the app can only use the other service. */
   grants: { collection: string; access: Access }[];
 }
 
@@ -30,10 +30,13 @@ export interface AllKeys extends Keys {
 }
 
 const NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/;
-const GRANT = /^(\*|[A-Za-z0-9][A-Za-z0-9_.-]{0,99}\*?):(read|write)$/;
+const GRANT = /^(?:(graph|search)\/)?(\*|[A-Za-z0-9][A-Za-z0-9_.-]{0,99}\*?):(read|write)$/;
+
+/** Which service this is. One list can be for both, and "graph/notes:read" is only for local-graph. */
+export type Tool = 'graph' | 'search';
 
 /** Reads one list of apps. The messages must not repeat any part of a line, as it could be a key. */
-export function parseAppKeys(setting: string, value: string | undefined): AppKey[] {
+export function parseAppKeys(setting: string, value: string | undefined, tool: Tool): AppKey[] {
   if (!value) return [];
   const apps: AppKey[] = [];
   for (const [i, line] of value.split(/\r?\n/).entries()) {
@@ -45,10 +48,11 @@ export function parseAppKeys(setting: string, value: string | undefined): AppKey
     if (!key || GRANT.test(key)) throw wrong('the key is missing');
     readKey(`${setting}, line ${i + 1}: the key`, key);
     if (collections.length === 0) throw wrong('it needs at least one collection');
-    const grants = collections.map(text => {
-      const [, collection, access] = GRANT.exec(text) ?? [];
-      if (!collection) throw wrong('each collection must be a name, then :read or :write. A name can end in *');
-      return { collection, access: access === 'write' ? 'read_write' as const : 'read_only' as const };
+    const grants = collections.flatMap(text => {
+      const [, only, collection, access] = GRANT.exec(text) ?? [];
+      if (!collection) throw wrong('each collection must be a name, then :read or :write. A name can end in *, and start with graph/ or search/');
+      if (only && only !== tool) return [];
+      return [{ collection, access: access === 'write' ? 'read_write' as const : 'read_only' as const }];
     });
     apps.push({ app, key, grants });
   }
@@ -61,17 +65,20 @@ export function parseAppKeys(setting: string, value: string | undefined): AppKey
 export function checkAppKeys({ appKeys = [], apiKey, readApiKey, sharedApiKey, sharedReadApiKey }: AllKeys): void {
   const seen = new Set([apiKey, readApiKey, sharedApiKey, sharedReadApiKey]);
   for (const { app, key } of appKeys) {
-    if (seen.has(key)) throw new Error(`The key of ${app} in APP_KEYS must be different from every other key. The same goes for keys shared with other services`);
+    if (seen.has(key)) throw new Error(`The key of ${app} in COLLECTION_KEYS must be different from every other key. The same goes for keys shared with other services`);
     seen.add(key);
   }
 }
 
 /** Reads the apps' keys from the settings, and throws if they can't be used. */
-export function readAppKeys(env: NodeJS.ProcessEnv): AppKey[] {
-  const own = parseAppKeys('APP_KEYS', env['APP_KEYS']);
+export function readAppKeys(env: NodeJS.ProcessEnv, tool: Tool): AppKey[] {
+  // APP_KEYS is what COLLECTION_KEYS was called at first. Ignoring it could leave the service open.
+  const name = env['COLLECTION_KEYS'] ? 'COLLECTION_KEYS' : 'APP_KEYS';
+  const shared = env['SHARED_COLLECTION_KEYS'] ? 'SHARED_COLLECTION_KEYS' : 'SHARED_APP_KEYS';
+  const own = parseAppKeys(name, env[name], tool);
   // As with the other keys, the kit passes on the shared list as the service's own, unless that was set.
-  if (own.length === 0 || env['SHARED_APP_KEYS'] === env['APP_KEYS']) return own;
-  return [...own, ...parseAppKeys('SHARED_APP_KEYS', env['SHARED_APP_KEYS'])];
+  if (own.length === 0 || env[shared] === env[name]) return own;
+  return [...own, ...parseAppKeys(shared, env[shared], tool)];
 }
 
 /** The app whose key was sent, if any. */
