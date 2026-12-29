@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
+import { readKeys } from '../src/access-level.js';
 import { loadConfig } from '../src/config.js';
 import { keyRefusal, readKey } from '../src/key.js';
 import { buildServer } from '../src/server.js';
@@ -129,6 +130,40 @@ describe('read-only key', () => {
       for (const url of ['/collections', '/access', '/nothing-here']) expect(await ask('GET', url, key)).toMatchObject({ status: 401, code: 'invalid_api_key' });
       expect((await ask('PUT', '/collections/none/documents', key)).status).toBe(401);
     }
+  });
+
+  it('the keys that the kit shares work beside its own of the same kind', async () => {
+    server = await buildServer({ embedder, dataDir, apiKey: 'own-main', readApiKey: 'own-reader', sharedApiKey: 'shared-main', sharedReadApiKey: 'shared-reader' });
+    for (const [key, access, changing] of [['own-main', 'read_write', undefined], ['shared-main', 'read_write', undefined], ['own-reader', 'read_only', 'read_only_key'], ['shared-reader', 'read_only', 'read_only_key']] as const) {
+      expect((await ask('GET', '/access', key)).body).toBe(`{"access":"${access}"}`);
+      expect((await ask('GET', '/collections', key)).status).toBe(200);
+      const changed = await ask('DELETE', '/collections/none', key);
+      if (changing) expect(changed).toMatchObject({ status: 403, code: changing });
+      else expect([401, 403]).not.toContain(changed.status);
+      expect(changed.body).not.toMatch(/own-|shared-/);
+    }
+    for (const key of [undefined, 'other']) expect((await ask('GET', '/collections', key)).status).toBe(401);
+    for (const url of ['/', '/health']) expect((await ask('GET', url)).body).not.toMatch(/own-main|own-reader|shared-main|shared-reader/);
+  });
+
+  it('a shared key does not count for a kind that was turned off', async () => {
+    server = await buildServer({ embedder, dataDir, apiKey: 'own-main', readApiKey: null, sharedReadApiKey: 'shared-reader' });
+    expect((await ask('GET', '/access', 'shared-reader')).status).toBe(401);
+    await server.close();
+    server = await buildServer({ embedder, dataDir, apiKey: null, readApiKey: 'own-reader', sharedApiKey: 'shared-main' });
+    expect((await ask('GET', '/access', 'shared-main')).status).toBe(401);
+    await server.close();
+    server = await buildServer({ embedder, dataDir, apiKey: null, readApiKey: null, sharedApiKey: 'shared-main', sharedReadApiKey: 'shared-reader' });
+    expect((await ask('GET', '/access')).body).toBe('{"access":"read_write"}');
+  });
+
+  it('shared keys are read from the settings, and a read-only one must differ from every main one', () => {
+    const all = { API_KEY: 'a', READ_API_KEY: 'b', SHARED_API_KEY: 'c', SHARED_READ_API_KEY: 'd' };
+    expect(readKeys(all)).toEqual({ apiKey: 'a', readApiKey: 'b', sharedApiKey: 'c', sharedReadApiKey: 'd' });
+    // The kit passes on the shared ones as its own if those aren't set.
+    expect(() => readKeys({ ...all, API_KEY: 'c', READ_API_KEY: 'd' })).not.toThrow();
+    for (const wrong of [{ READ_API_KEY: 'c' }, { SHARED_READ_API_KEY: 'a' }, { SHARED_READ_API_KEY: 'c' }]) expect(() => readKeys({ ...all, ...wrong })).toThrow(/^READ_API_KEY must be different/);
+    expect(readKeys({ API_KEY: '', READ_API_KEY: 'd', SHARED_READ_API_KEY: 'd', OWN_KEYS: 'main' }).readApiKey).toBeNull();
   });
 
   it('is read from the settings, and must be different from the main key', async () => {
