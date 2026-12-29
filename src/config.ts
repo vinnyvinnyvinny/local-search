@@ -15,6 +15,9 @@ export interface Config {
   apiKey: string | null;
   /** If set, this key can use only the requests that change nothing. */
   readApiKey: string | null;
+  /** Keys that local-ai-kit shares between its services. They work beside the two above. */
+  sharedApiKey?: string | null;
+  sharedReadApiKey?: string | null;
   /** Largest ordinary request, in MB. */
   maxRequestMb: number;
   /** Largest file accepted by an import, in MB. */
