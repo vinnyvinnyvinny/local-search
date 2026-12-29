@@ -4,7 +4,7 @@ name: local-search
 
 services:
   local-search:
-    image: ghcr.io/vinnyvinnyvinny/local-search:0.6.0
+    image: ghcr.io/vinnyvinnyvinny/local-search:0.7.0
     ports:
       # Only this machine can connect, unless BIND_ADDRESS is changed.
       - "${BIND_ADDRESS:-127.0.0.1}:${PORT:-9878}:9878"
@@ -14,6 +14,7 @@ services:
     environment:
       - EMBED_URL=${EMBED_URL:-http://local-embed:9877}
       - EMBED_API_KEY=${EMBED_API_KEY:-}
+      - EMBED_READ_API_KEY=${EMBED_READ_API_KEY:-}
       - ALLOWED_HOSTS=${ALLOWED_HOSTS:-}
       - API_KEY=${API_KEY:-}
       - READ_API_KEY=${READ_API_KEY:-}

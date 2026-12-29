@@ -118,10 +118,30 @@ describe('read-only key', () => {
     expect((await ask('GET', '/access')).body).toBe('{"access":"read_write"}');
   });
 
-  it('is refused if it protects nothing', async () => {
+  it('without a main key, is needed for every request, and nobody can make changes', async () => {
+    server = await buildServer({ embedder, dataDir, apiKey: null, readApiKey: 'reader-key-2' });
+    for (const url of ['/', '/health']) expect((await ask('GET', url)).status).toBe(200);
+    expect((await ask('GET', '/access', 'reader-key-2')).body).toBe('{"access":"read_only"}');
+    expect((await ask('GET', '/collections', 'reader-key-2')).status).toBe(200);
+    expect(await ask('PUT', '/collections/none/documents', 'reader-key-2')).toMatchObject({ status: 403, code: 'read_only_key', body: expect.stringContaining('no main API key') });
+    expect(await ask('GET', '/nothing-here', 'reader-key-2')).toMatchObject({ status: 404, code: 'not_found' });
+    for (const key of [undefined, 'other']) {
+      for (const url of ['/collections', '/access', '/nothing-here']) expect(await ask('GET', url, key)).toMatchObject({ status: 401, code: 'invalid_api_key' });
+      expect((await ask('PUT', '/collections/none/documents', key)).status).toBe(401);
+    }
+  });
+
+  it('is read from the settings, and must be different from the main key', async () => {
     expect(loadConfig({ API_KEY: 'a', READ_API_KEY: 'b' })).toMatchObject({ apiKey: 'a', readApiKey: 'b' });
     expect(loadConfig({ API_KEY: 'a', READ_API_KEY: '' }).readApiKey).toBeNull();
-    expect(() => loadConfig({ READ_API_KEY: 'hush' })).toThrow(/^READ_API_KEY needs API_KEY(?!.*hush)/);
+    expect(loadConfig({ API_KEY: '', READ_API_KEY: 'b' })).toMatchObject({ apiKey: null, readApiKey: 'b' });
     expect(() => loadConfig({ API_KEY: 'hush', READ_API_KEY: 'hush' })).toThrow(/^READ_API_KEY must be different(?!.*hush)/);
+  });
+
+  it('is left out only if the kit says the main key was turned off and this one is shared', () => {
+    const readApiKey = (OWN_KEYS: string, API_KEY = '') => loadConfig({ API_KEY, READ_API_KEY: 'b', OWN_KEYS }).readApiKey;
+    expect(readApiKey('main')).toBeNull();
+    for (const own of ['', 'read', 'main,read']) expect(readApiKey(own)).toBe('b');
+    expect(readApiKey('main', 'a')).toBe('b');
   });
 });
