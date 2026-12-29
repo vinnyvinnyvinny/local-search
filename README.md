@@ -10,7 +10,7 @@ Search by meaning, and by exact names and words, for your app. It runs on your o
 In a new folder:
 
 ```bash
-curl -fO https://raw.githubusercontent.com/vinnyvinnyvinny/local-search/v0.6.0/docker-compose.yml
+curl -fO https://raw.githubusercontent.com/vinnyvinnyvinny/local-search/v0.7.0/docker-compose.yml
 docker compose up -d
 ```
 
@@ -79,6 +79,7 @@ Download [.env.example](.env.example), save it as `.env`, edit it, then run `doc
 | `API_KEY` | none | A key that every request must send. See [API key](#api-key) |
 | `READ_API_KEY` | none | A second key that can only read. See [Read-only key](#read-only-key) |
 | `EMBED_API_KEY` | none | The key for local-embed, if it has one |
+| `EMBED_READ_API_KEY` | none | local-embed's read-only key. Only used without `EMBED_API_KEY` |
 | `EMBED_URL` | the one that comes with it, or `http://localhost:9877` without Docker | Where local-embed is. It must be version 1.2.0 or newer |
 | `EMBED_COPIES` | `1` | `0` leaves out the local-embed that comes with it, with Docker |
 | `SEARCH_DATA_DIR` | `~/.local-search` | Where data is kept, without Docker |
@@ -118,7 +119,8 @@ An app or AI agent that only looks things up can have a key that can't add, chan
 
 - It can search, check, list and export. Anything else answers `403`, with the code `read_only_key`. The browser page hides what it can't do.
 - **It can read every collection,** and copy it all with an export. It protects against damage, not against seeing things.
-- It needs `API_KEY` too. Without that, anyone could make changes with no key, so the service refuses to start.
+- It must be different from `API_KEY`, or the service refuses to start.
+- **With only this key, and no `API_KEY`, the service is read-only for everyone.** Every request then needs it, and nobody can make changes until you set `API_KEY`.
 
 The local-embed that comes with this can only be reached from the `local-search` network. To give it a key too, set `EMBED_API_KEY`.
 

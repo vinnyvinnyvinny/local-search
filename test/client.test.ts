@@ -69,6 +69,8 @@ describe('loadConfig', () => {
     expect(loadConfig({ SEARCH_WORDS_WEIGHT: '0' }).wordsWeight).toBe(0);
     expect(() => loadConfig({ SEARCH_WORDS_WEIGHT: '2' })).toThrow('SEARCH_WORDS_WEIGHT');
     expect(loadConfig({ API_KEY: '', EMBED_API_KEY: 'k' })).toMatchObject({ apiKey: null, embedApiKey: 'k' });
+    expect(loadConfig({ EMBED_API_KEY: 'k', EMBED_READ_API_KEY: 'r' }).embedApiKey).toBe('k');
+    expect(loadConfig({ EMBED_API_KEY: '', EMBED_READ_API_KEY: 'r' }).embedApiKey).toBe('r');
     expect(() => loadConfig({ API_KEY: 'two words' })).toThrow('API_KEY');
     expect(() => loadConfig({ PORT: 'x' })).toThrow('PORT');
     expect(() => loadConfig({ EMBED_URL: 'local-embed:9877' })).toThrow('EMBED_URL');

@@ -7,7 +7,7 @@ Bodies are JSON. Errors look like `{ "error": "What went wrong", "code": "unknow
 | Status | `code` | Meaning |
 |---|---|---|
 | `400` | `invalid_request` | Something in the request is wrong |
-| `401` | `invalid_api_key` | The service has an `API_KEY`, and the request didn't send it. Every request except `GET /` and `GET /health` needs it, as `Authorization: Bearer YOUR_KEY` |
+| `401` | `invalid_api_key` | The service has a key, and the request didn't send it. Every request except `GET /` and `GET /health` needs it, as `Authorization: Bearer YOUR_KEY` |
 | `403` | `forbidden` | The `Host` or `Origin` isn't allowed: see `ALLOWED_HOSTS` |
 | `403` | `read_only_key` | The request would change something, and was sent with the `READ_API_KEY`: see [Read-only key](README.md#read-only-key) |
 | `404` | `unknown_collection`, `unknown_document`, `not_found` | No such collection, document or address |
@@ -260,7 +260,7 @@ Send an exported file as the body. The name doesn't have to be the one it was ex
 ## GET /health
 
 ```json
-{ "status": "ok", "version": "0.6.0", "model_ready": true, "waiting": 0 }
+{ "status": "ok", "version": "0.7.0", "model_ready": true, "waiting": 0 }
 ```
 
 `model_ready` says whether local-embed can be used. `waiting` counts documents to be embedded in all collections. `status` is `ok` either way.

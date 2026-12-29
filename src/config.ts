@@ -1,6 +1,6 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { checkKeys } from './access-level.js';
+import { readKeys } from './access-level.js';
 import { readKey } from './key.js';
 
 export interface Config {
@@ -54,14 +54,14 @@ function webAddress(env: NodeJS.ProcessEnv, name: string, fallback: string): str
 
 /** Throws if a setting is invalid, so a mistake stops the service instead of being ignored. */
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
-  const keys = { apiKey: readKey('API_KEY', env['API_KEY']), readApiKey: readKey('READ_API_KEY', env['READ_API_KEY']) };
-  checkKeys(keys);
+  const keys = readKeys(env);
   return {
     port: wholeNumber(env, 'PORT', 9878, 65535),
     host: env['HOST'] || '127.0.0.1',
     dataDir: env['SEARCH_DATA_DIR'] || join(homedir(), '.local-search'),
     embedUrl: webAddress(env, 'EMBED_URL', 'http://localhost:9877'),
-    embedApiKey: readKey('EMBED_API_KEY', env['EMBED_API_KEY']),
+    // Its read-only key is enough, and is all there is if local-embed has no main one.
+    embedApiKey: readKey('EMBED_API_KEY', env['EMBED_API_KEY']) ?? readKey('EMBED_READ_API_KEY', env['EMBED_READ_API_KEY']),
     ...keys,
     allowedHosts: (env['ALLOWED_HOSTS'] ?? '').split(',').map(h => h.trim()).filter(Boolean),
     maxRequestMb: wholeNumber(env, 'SEARCH_MAX_REQUEST_MB', 10, 1024),

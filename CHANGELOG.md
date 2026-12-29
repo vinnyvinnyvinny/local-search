@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.0
+
+- `READ_API_KEY` now works without `API_KEY`. Every request then needs it, and nobody can make changes. Before, the service refused to start.
+- `EMBED_READ_API_KEY` is local-embed's read-only key, for when that is the only one it has.
+
 ## 0.6.0
 
 - An optional read-only key. Set `READ_API_KEY` as well as `API_KEY`, and give it to apps that should only read. With Docker, download the new `docker-compose.yml`: older ones don't pass it on. `GET /access` says which kind of key was sent.
