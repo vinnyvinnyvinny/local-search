@@ -6,7 +6,7 @@ import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { refusalReason } from './access.js';
-import { checkKeys, READS } from './access-level.js';
+import { checkKeys, READS, noKeyWarning } from './access-level.js';
 import { appOf, APPS_READ, canRead, checkAppKeys, checkRequest, describeAccess } from './app-keys.js';
 import { loadConfig, type Config } from './config.js';
 import { EmbedClient, type Embedder } from './embed-client.js';
@@ -331,10 +331,12 @@ function stopOnSignal(server: FastifyInstance): void {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
     const config = loadConfig();
+    const warning = noKeyWarning(process.env, config, config.host, config.appKeys?.length);
     const server = await buildServer(config);
     stopOnSignal(server);
     await server.listen({ port: config.port, host: config.host });
     console.log(`[search] Listening on ${config.host}:${config.port}, using local-embed at ${config.embedUrl}`);
+    if (warning) console.warn(`[search] ${warning}`);
   } catch (err) {
     console.error('[search] Fatal:', err instanceof Error ? err.message : err);
     process.exit(1);

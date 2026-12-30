@@ -211,6 +211,7 @@ describe('the settings', () => {
       expect(() => readAppKeys(env, TOOL)).toThrow(/^(SHARED_)?APP_KEYS is now called (SHARED_)?COLLECTION_KEYS\. Rename it, then start again$/);
     }
     // Compose passes on a setting that isn't there as an empty one.
+    expect(() => readAppKeys({ API_KEY: 'open', COLLECTION_KEYS: 'a k1 x:read' }, TOOL)).toThrow('API_KEY is "open", but COLLECTION_KEYS has keys');
     expect(readAppKeys({ APP_KEYS: '', SHARED_APP_KEYS: '', COLLECTION_KEYS: 'a k1 x:read' }, TOOL).map(({ app }) => app)).toEqual(['a']);
   });
 });

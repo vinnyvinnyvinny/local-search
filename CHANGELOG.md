@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.12.0
+
+- Before a new version changes how the data is stored, it now saves a copy next to it, in the same volume. If it can't, it changes nothing and doesn't start. The log says where the copy is, so that you can delete it.
+- In local-ai-kit, the kit's keys are only sent to its own local-embed. If you use another with a key, set `SEARCH_EMBED_API_KEY`.
+- **If other devices can connect, the service now needs a key to start.** That is with `BIND_ADDRESS=0.0.0.0`, and the new `docker-compose.yml`. To let anyone who can connect do everything, as before, set `API_KEY=open`.
+- Without a key, the log now says so if other devices may be able to connect.
+- In [local-ai-kit](https://github.com/vinnyvinnyvinny/local-ai-kit), a main key that was left empty no longer turns off the shared one. Only `open` does.
+
 ## 0.11.0
 
 **Export your collections before updating if you may want to go back: earlier versions can't open the data afterwards.**

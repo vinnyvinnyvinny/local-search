@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, renameSync, rmSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { DEFAULT_CHUNKS, sameSettings, type ChunkSettings } from './chunker.js';
@@ -200,6 +200,8 @@ export class Store {
       Number(matchesFilter(JSON.parse(String(labels)) as Labels, JSON.parse(String(filter)) as Labels)));
     const { user_version: version } = this.db.prepare('PRAGMA user_version').get() as { user_version: number };
     if (version > 3) throw new Error('The data was made by a newer version of local-search');
+    // A new file has no tables yet.
+    if (version < 3 && this.db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'documents'").get()) this.copyBefore(version);
     this.db.exec(SCHEMA);
     if (version < 3) {
       this.transaction(() => {
@@ -212,6 +214,24 @@ export class Store {
     this.db.exec('DELETE FROM collections WHERE name IS NULL');
     this.db.prepare('UPDATE documents SET state = ?, attempts = 0 WHERE state = ?').run(NEW, FAILED);
     for (const { id } of this.db.prepare('SELECT id FROM collections').all() as { id: number }[]) this.load(id);
+  }
+
+  /**
+   * Saves a copy of the data next to it before an upgrade, as older versions can't open it afterwards. Throws
+   * if that fails, such as when the disk is full, so that nothing is upgraded without a copy.
+   */
+  private copyBefore(version: number): void {
+    const copy = `${this.file}.before-upgrade-from-${version}`;
+    try {
+      // Written under another name first, so that half a copy is never taken for a whole one.
+      rmSync(`${copy}.part`, { force: true });
+      this.db.prepare('VACUUM INTO ?').run(`${copy}.part`);
+      renameSync(`${copy}.part`, copy);
+    } catch (err) {
+      rmSync(`${copy}.part`, { force: true });
+      throw new Error(`The data needs upgrading, but a copy of it couldn't be saved first, so nothing was changed. Is the disk full? ${err instanceof Error ? err.message : err}`);
+    }
+    console.log(`[search] Upgrading the data. A copy from before is in ${copy}. Delete it once you are happy with the new version`);
   }
 
   close(): void {
