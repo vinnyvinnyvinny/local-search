@@ -4,7 +4,7 @@ name: local-search
 
 services:
   local-search:
-    image: ghcr.io/vinnyvinnyvinny/local-search:0.11.0
+    image: ghcr.io/vinnyvinnyvinny/local-search:0.12.0
     ports:
       # Only this machine can connect, unless BIND_ADDRESS is changed.
       - "${BIND_ADDRESS:-127.0.0.1}:${PORT:-9878}:9878"
@@ -16,6 +16,8 @@ services:
       - EMBED_API_KEY=${EMBED_API_KEY:-}
       - EMBED_READ_API_KEY=${EMBED_READ_API_KEY:-}
       - ALLOWED_HOSTS=${ALLOWED_HOSTS:-}
+      # So that it can refuse to start if other devices can connect and there is no key.
+      - BIND_ADDRESS=${BIND_ADDRESS:-127.0.0.1}
       - API_KEY=${API_KEY:-}
       - READ_API_KEY=${READ_API_KEY:-}
       - COLLECTION_KEYS=${COLLECTION_KEYS:-}

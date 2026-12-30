@@ -1,7 +1,7 @@
 import type { FastifyRequest } from 'fastify';
 import { accessOf, checkAccess, type Keys } from './access-level.js';
 import { RequestError } from './errors.js';
-import { keyRefusal, readKey } from './key.js';
+import { isOpen, keyRefusal, readKey } from './key.js';
 
 // Optional keys that can only use some collections. This file is the same in local-graph and local-search.
 
@@ -78,6 +78,7 @@ export function readAppKeys(env: NodeJS.ProcessEnv, tool: Tool): AppKey[] {
   }
   const [name, shared] = ['COLLECTION_KEYS', 'SHARED_COLLECTION_KEYS'];
   const own = parseAppKeys(name, env[name], tool);
+  if (own.length > 0 && isOpen(env['API_KEY'])) throw new Error(`API_KEY is "open", but ${name} has keys for some collections. Remove one of the two`);
   // As with the other keys, the kit passes on the shared list as the service's own, unless that was set.
   if (own.length === 0 || env[shared] === env[name]) return own;
   return [...own, ...parseAppKeys(shared, env[shared], tool)];

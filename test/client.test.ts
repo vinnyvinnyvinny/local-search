@@ -71,6 +71,16 @@ describe('loadConfig', () => {
     expect(loadConfig({ API_KEY: '', EMBED_API_KEY: 'k' })).toMatchObject({ apiKey: null, embedApiKey: 'k' });
     expect(loadConfig({ EMBED_API_KEY: 'k', EMBED_READ_API_KEY: 'r' }).embedApiKey).toBe('k');
     expect(loadConfig({ EMBED_API_KEY: '', EMBED_READ_API_KEY: 'r' }).embedApiKey).toBe('r');
+    // The kit's keys only go to its own local-embed.
+    const kit = { KIT_EMBED_API_KEY: 'main', KIT_EMBED_READ_API_KEY: 'reader' };
+    const key = (EMBED_URL: string, more = {}) => loadConfig({ EMBED_URL, ...kit, ...more }).embedApiKey;
+    expect(key('http://local-embed:9877')).toBe('main');
+    expect(key('http://local-embed:9877', { KIT_EMBED_API_KEY: '' })).toBe('reader');
+    expect(key('http://local-embed:9877', { KIT_EMBED_API_KEY: 'open', KIT_EMBED_READ_API_KEY: '' })).toBeNull();
+    for (const url of ['http://host.docker.internal:9877', 'https://local-embed.example.com']) {
+      expect(key(url)).toBeNull();
+      expect(key(url, { EMBED_API_KEY: 'theirs' })).toBe('theirs');
+    }
     expect(() => loadConfig({ API_KEY: 'two words' })).toThrow('API_KEY');
     expect(() => loadConfig({ PORT: 'x' })).toThrow('PORT');
     expect(() => loadConfig({ EMBED_URL: 'local-embed:9877' })).toThrow('EMBED_URL');

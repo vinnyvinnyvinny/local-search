@@ -2,7 +2,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { readKeys } from './access-level.js';
 import { checkAppKeys, readAppKeys, type AppKey } from './app-keys.js';
-import { readKey } from './key.js';
+import { isOpen, readKey } from './key.js';
 
 export interface Config {
   port: number;
@@ -58,17 +58,29 @@ function webAddress(env: NodeJS.ProcessEnv, name: string, fallback: string): str
   return value.replace(/\/+$/, '');
 }
 
+/**
+ * The key for local-embed. Its read-only one is enough, and is all there is if it has no main one.
+ * local-ai-kit passes its own keys under other names, which only go to its own local-embed: another one, at
+ * another address, shouldn't be told them.
+ */
+function embedKey(env: NodeJS.ProcessEnv, embedUrl: string): string | null {
+  const names = ['EMBED_API_KEY', 'EMBED_READ_API_KEY'];
+  if (new URL(embedUrl).hostname === 'local-embed') names.push('KIT_EMBED_API_KEY', 'KIT_EMBED_READ_API_KEY');
+  // "open" means that it needs none.
+  return names.map(name => (isOpen(env[name]) ? null : readKey(name, env[name]))).find(key => key !== null) ?? null;
+}
+
 /** Throws if a setting is invalid, so a mistake stops the service instead of being ignored. */
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const keys = { ...readKeys(env), appKeys: readAppKeys(env, 'search') };
   checkAppKeys(keys);
+  const embedUrl = webAddress(env, 'EMBED_URL', 'http://localhost:9877');
   return {
     port: wholeNumber(env, 'PORT', 9878, 65535),
     host: env['HOST'] || '127.0.0.1',
     dataDir: env['SEARCH_DATA_DIR'] || join(homedir(), '.local-search'),
-    embedUrl: webAddress(env, 'EMBED_URL', 'http://localhost:9877'),
-    // Its read-only key is enough, and is all there is if local-embed has no main one.
-    embedApiKey: readKey('EMBED_API_KEY', env['EMBED_API_KEY']) ?? readKey('EMBED_READ_API_KEY', env['EMBED_READ_API_KEY']),
+    embedUrl,
+    embedApiKey: embedKey(env, embedUrl),
     ...keys,
     allowedHosts: (env['ALLOWED_HOSTS'] ?? '').split(',').map(h => h.trim()).filter(Boolean),
     maxRequestMb: wholeNumber(env, 'SEARCH_MAX_REQUEST_MB', 10, 1024),
