@@ -167,7 +167,7 @@ describe('the word index', () => {
     const first = await withDocs(DOCS, { dir });
     await first.server.close();
     const db = new DatabaseSync(join(dir, 'local-search.db'));
-    db.exec('DROP TRIGGER chunk_words_add; DROP TRIGGER chunk_words_remove; DROP TABLE chunk_words; PRAGMA user_version = 1');
+    db.exec('DROP TRIGGER chunk_words_add; DROP TRIGGER chunk_words_remove; DROP TABLE chunk_words; ALTER TABLE collections DROP COLUMN split_at_headings; ALTER TABLE chunks DROP COLUMN headings; PRAGMA user_version = 1');
     db.close();
 
     const second = await startService({ dir });
@@ -180,7 +180,7 @@ describe('the word index', () => {
     const dir = dataDir();
     await (await startService({ dir })).server.close();
     const db = new DatabaseSync(join(dir, 'local-search.db'));
-    db.exec('PRAGMA user_version = 3');
+    db.exec('PRAGMA user_version = 4');
     db.close();
     await expect(startService({ dir })).rejects.toThrow('newer version');
   });

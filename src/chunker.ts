@@ -1,9 +1,14 @@
 export interface ChunkSettings {
   chunk_size: number;
   chunk_overlap: number;
+  /** Whether chunks start at headings, where a text has them. */
+  split_at_headings: boolean;
 }
 
-export const DEFAULT_CHUNKS: ChunkSettings = { chunk_size: 1000, chunk_overlap: 150 };
+export const sameSettings = (a: ChunkSettings, b: ChunkSettings): boolean =>
+  a.chunk_size === b.chunk_size && a.chunk_overlap === b.chunk_overlap && a.split_at_headings === b.split_at_headings;
+
+export const DEFAULT_CHUNKS: ChunkSettings = { chunk_size: 1000, chunk_overlap: 150, split_at_headings: true };
 export const MIN_CHUNK_SIZE = 200;
 export const MAX_CHUNK_SIZE = 8000;
 
@@ -24,21 +29,26 @@ export function findBreak(text: string, from: number, to: number): number {
   return splitsCharacter(text, to) ? to - 1 : to;
 }
 
-/** Splits text into chunks no longer than `chunk_size`, each repeating a little of the one before. */
-export function splitText(text: string, { chunk_size: size, chunk_overlap: overlap }: ChunkSettings): string[] {
+/** Where a text's chunks start and end. Each is no longer than `chunk_size`, and repeats a little of the one before. */
+export function splitRanges(text: string, { chunk_size: size, chunk_overlap: overlap }: Omit<ChunkSettings, 'split_at_headings'>): [number, number][] {
   const whole = text.trim();
-  if (whole.length <= size) return whole ? [whole] : [];
+  const offset = text.length - text.trimStart().length;
+  const chunks: [number, number][] = [];
+  const add = (from: number, to: number): void => {
+    const part = whole.slice(from, to);
+    const start = from + part.length - part.trimStart().length;
+    if (part.trim()) chunks.push([offset + start, offset + start + part.trim().length]);
+  };
 
-  const chunks: string[] = [];
   let start = 0;
   while (start < whole.length) {
     if (whole.length - start <= size) {
-      chunks.push(whole.slice(start).trim());
+      add(start, whole.length);
       break;
     }
     // Never break in the first half, so chunks stay a useful size and always move forward.
     const end = findBreak(whole, start + Math.floor(size / 2) + 1, start + size);
-    chunks.push(whole.slice(start, end).trim());
+    add(start, end);
 
     // Start the overlap at a word, unless there is no space to start at.
     let next = end - overlap;
@@ -47,7 +57,7 @@ export function splitText(text: string, { chunk_size: size, chunk_overlap: overl
     if (splitsCharacter(whole, next)) next++;
     start = next;
   }
-  return chunks.filter(Boolean);
+  return chunks;
 }
 
 /** Two halves of a chunk that is too long for the embedding model. */

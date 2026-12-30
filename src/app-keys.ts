@@ -72,9 +72,11 @@ export function checkAppKeys({ appKeys = [], apiKey, readApiKey, sharedApiKey, s
 
 /** Reads the apps' keys from the settings, and throws if they can't be used. */
 export function readAppKeys(env: NodeJS.ProcessEnv, tool: Tool): AppKey[] {
-  // APP_KEYS is what COLLECTION_KEYS was called at first. Ignoring it could leave the service open.
-  const name = env['COLLECTION_KEYS'] ? 'COLLECTION_KEYS' : 'APP_KEYS';
-  const shared = env['SHARED_COLLECTION_KEYS'] ? 'SHARED_COLLECTION_KEYS' : 'SHARED_APP_KEYS';
+  // What they were called at first. Ignoring these could leave the service open.
+  for (const old of ['APP_KEYS', 'SHARED_APP_KEYS']) {
+    if (env[old]) throw new Error(`${old} is now called ${old.replace('APP', 'COLLECTION')}. Rename it, then start again`);
+  }
+  const [name, shared] = ['COLLECTION_KEYS', 'SHARED_COLLECTION_KEYS'];
   const own = parseAppKeys(name, env[name], tool);
   // As with the other keys, the kit passes on the shared list as the service's own, unless that was set.
   if (own.length === 0 || env[shared] === env[name]) return own;

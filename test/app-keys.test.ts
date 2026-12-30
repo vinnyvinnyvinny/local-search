@@ -206,11 +206,11 @@ describe('the settings', () => {
     expect(apps('a k1 x:read', '')).toEqual(['a']);
   });
 
-  it('can have their old names, and the new ones win', () => {
-    const apps = (env: Record<string, string>) => readAppKeys(env, TOOL).map(({ app }) => app);
-    expect(apps({ APP_KEYS: 'a k1 x:read', SHARED_APP_KEYS: 'b k2 x:read' })).toEqual(['a', 'b']);
-    expect(apps({ COLLECTION_KEYS: '', APP_KEYS: 'a k1 x:read' })).toEqual(['a']);
-    expect(apps({ COLLECTION_KEYS: 'c k3 x:read', APP_KEYS: 'a k1 x:read' })).toEqual(['c']);
-    expect(() => apps({ APP_KEYS: 'a hush' })).toThrow(/^APP_KEYS, line 1/);
+  it('stop the service if they have their old names, without repeating a key', () => {
+    for (const env of [{ APP_KEYS: 'a hush x:read' }, { SHARED_APP_KEYS: 'a hush x:read' }, { COLLECTION_KEYS: 'c k3 x:read', APP_KEYS: 'a hush x:read' }]) {
+      expect(() => readAppKeys(env, TOOL)).toThrow(/^(SHARED_)?APP_KEYS is now called (SHARED_)?COLLECTION_KEYS\. Rename it, then start again$/);
+    }
+    // Compose passes on a setting that isn't there as an empty one.
+    expect(readAppKeys({ APP_KEYS: '', SHARED_APP_KEYS: '', COLLECTION_KEYS: 'a k1 x:read' }, TOOL).map(({ app }) => app)).toEqual(['a']);
   });
 });

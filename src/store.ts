@@ -2,9 +2,10 @@ import { createHash } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { DEFAULT_CHUNKS, type ChunkSettings } from './chunker.js';
+import { DEFAULT_CHUNKS, sameSettings, type ChunkSettings } from './chunker.js';
 import { fromBytes, similarity, toBytes } from './embed-client.js';
 import { RequestError } from './errors.js';
+import { textToEmbed, type Piece } from './headings.js';
 import { indexWords } from './words.js';
 
 export type LabelValue = string | number | boolean;
@@ -61,8 +62,7 @@ export interface Listed {
   problem?: string;
 }
 
-export interface StoredChunk {
-  text: string;
+export interface StoredChunk extends Piece {
   vector: Float32Array;
 }
 
@@ -83,10 +83,7 @@ export interface Job extends ChunkSettings {
   epoch: number;
 }
 
-export interface EmbeddedChunk {
-  text: string;
-  vector: Float32Array;
-}
+export type EmbeddedChunk = StoredChunk;
 
 // A document's place in the queue. New text goes ahead of rebuilds.
 export const READY = 0;
@@ -131,17 +128,26 @@ const SCHEMA = `
   );
 `;
 
-// Which words each chunk has. The text itself stays in `chunks`, and the triggers keep the two in step,
-// including when a document or collection is deleted.
+// `headings` is a JSON list. Collections from before there was a choice are split by length, as they were.
+const HEADINGS = `
+  ALTER TABLE collections ADD COLUMN split_at_headings INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE chunks ADD COLUMN headings TEXT NOT NULL DEFAULT '[]';
+  DROP TRIGGER IF EXISTS chunk_words_add;
+  DROP TRIGGER IF EXISTS chunk_words_remove;
+  DROP TABLE IF EXISTS chunk_words;
+`;
+
+// Which words each chunk and its headings have. The text itself stays in `chunks`, and the triggers keep
+// the two in step, including when a document or collection is deleted.
 const WORD_INDEX = `
   CREATE VIRTUAL TABLE chunk_words USING fts5(
-    text, content='chunks', content_rowid='id', columnsize=0, tokenize="unicode61 remove_diacritics 2"
+    text, headings, content='chunks', content_rowid='id', columnsize=0, tokenize="unicode61 remove_diacritics 2"
   );
   CREATE TRIGGER chunk_words_add AFTER INSERT ON chunks BEGIN
-    INSERT INTO chunk_words(rowid, text) VALUES (new.id, new.text);
+    INSERT INTO chunk_words(rowid, text, headings) VALUES (new.id, new.text, new.headings);
   END;
   CREATE TRIGGER chunk_words_remove AFTER DELETE ON chunks BEGIN
-    INSERT INTO chunk_words(chunk_words, rowid, text) VALUES ('delete', old.id, old.text);
+    INSERT INTO chunk_words(chunk_words, rowid, text, headings) VALUES ('delete', old.id, old.text, old.headings);
   END;
   INSERT INTO chunk_words(chunk_words) VALUES ('rebuild');
 `;
@@ -164,6 +170,9 @@ interface DocumentRow {
   labels: string;
   characters: number;
 }
+
+/** SQLite has no true and false. */
+const readSwitch = <T extends { split_at_headings: unknown }>(row: T): T & { split_at_headings: boolean } => ({ ...row, split_at_headings: Boolean(row.split_at_headings) });
 
 const asList = <T>(value: T | T[]): T[] => (Array.isArray(value) ? value : [value]);
 
@@ -190,12 +199,13 @@ export class Store {
     this.db.function('labels_match', { deterministic: true }, (labels, filter) =>
       Number(matchesFilter(JSON.parse(String(labels)) as Labels, JSON.parse(String(filter)) as Labels)));
     const { user_version: version } = this.db.prepare('PRAGMA user_version').get() as { user_version: number };
-    if (version > 2) throw new Error('The data was made by a newer version of local-search');
+    if (version > 3) throw new Error('The data was made by a newer version of local-search');
     this.db.exec(SCHEMA);
-    if (version < 2) {
+    if (version < 3) {
       this.transaction(() => {
+        this.db.exec(HEADINGS);
         this.db.exec(WORD_INDEX);
-        this.db.exec('PRAGMA user_version = 2');
+        this.db.exec('PRAGMA user_version = 3');
       });
     }
     // Left by an import that was interrupted.
@@ -246,12 +256,13 @@ export class Store {
   // ── Collections ────────────────────────────────────────────────────────────
 
   collections(): Collection[] {
-    return this.db.prepare('SELECT id, name, chunk_size, chunk_overlap FROM collections WHERE name IS NOT NULL ORDER BY name').all() as unknown as Collection[];
+    const rows = this.db.prepare('SELECT id, name, chunk_size, chunk_overlap, split_at_headings FROM collections WHERE name IS NOT NULL ORDER BY name').all();
+    return (rows as unknown as Collection[]).map(readSwitch);
   }
 
   find(name: string): Collection | null {
-    const row = this.db.prepare('SELECT id, name, chunk_size, chunk_overlap FROM collections WHERE name = ?').get(name);
-    return (row as unknown as Collection | undefined) ?? null;
+    const row = this.db.prepare('SELECT id, name, chunk_size, chunk_overlap, split_at_headings FROM collections WHERE name = ?').get(name);
+    return row ? readSwitch(row as unknown as Collection) : null;
   }
 
   get(name: string): Collection {
@@ -262,8 +273,8 @@ export class Store {
 
   private create(name: string | null, settings: ChunkSettings): number {
     const { lastInsertRowid } = this.db
-      .prepare('INSERT INTO collections (name, chunk_size, chunk_overlap) VALUES (?, ?, ?)')
-      .run(name, settings.chunk_size, settings.chunk_overlap);
+      .prepare('INSERT INTO collections (name, chunk_size, chunk_overlap, split_at_headings) VALUES (?, ?, ?, ?)')
+      .run(name, settings.chunk_size, settings.chunk_overlap, Number(settings.split_at_headings));
     const id = Number(lastInsertRowid);
     this.held.set(id, new Map());
     return id;
@@ -273,9 +284,11 @@ export class Store {
   configure(name: string, settings: ChunkSettings): Collection {
     const existing = this.find(name);
     if (!existing) this.create(name, settings);
-    else if (existing.chunk_size !== settings.chunk_size || existing.chunk_overlap !== settings.chunk_overlap) {
+    else if (!sameSettings(existing, settings)) {
       this.transaction(() => {
-        this.db.prepare('UPDATE collections SET chunk_size = ?, chunk_overlap = ? WHERE id = ?').run(settings.chunk_size, settings.chunk_overlap, existing.id);
+        this.db
+          .prepare('UPDATE collections SET chunk_size = ?, chunk_overlap = ?, split_at_headings = ? WHERE id = ?')
+          .run(settings.chunk_size, settings.chunk_overlap, Number(settings.split_at_headings), existing.id);
         this.db
           .prepare('UPDATE documents SET state = ?, attempts = 0 WHERE collection_id = ? AND state IN (?, ?)')
           .run(REBUILD, existing.id, READY, FAILED);
@@ -420,7 +433,7 @@ export class Store {
       .get(collection, docId) as unknown as (DocumentRow & { text: string }) | undefined;
     if (!row) throw new RequestError(404, 'unknown_document', 'No document with that id');
     const chunks = this.held.get(collection)?.get(row.id)?.chunks ?? [];
-    return { ...this.describe(collection, row), text: row.text, stored: chunks.map(({ id, vector }) => ({ text: this.chunkText(id), vector })) };
+    return { ...this.describe(collection, row), text: row.text, stored: chunks.map(({ id, vector }) => ({ ...this.chunk(id), vector })) };
   }
 
   /** The average embedding of each searchable document. If there are over `limit`, takes them evenly from all. */
@@ -440,12 +453,12 @@ export class Store {
   nextJob(): Job | null {
     const row = this.db
       .prepare(
-        `SELECT d.id AS row, d.version, d.text, d.state, c.chunk_size, c.chunk_overlap
+        `SELECT d.id AS row, d.version, d.text, d.state, c.chunk_size, c.chunk_overlap, c.split_at_headings
          FROM documents d JOIN collections c ON c.id = d.collection_id
          WHERE d.state IN (1, 2) AND c.name IS NOT NULL ORDER BY d.state, d.id LIMIT 1`,
       )
       .get() as Omit<Job, 'epoch'> | undefined;
-    return row ? { ...row, epoch: this.epoch } : null;
+    return row ? { ...readSwitch(row), epoch: this.epoch } : null;
   }
 
   /** Whether new text arrived that should go ahead of a rebuild. */
@@ -453,30 +466,27 @@ export class Store {
     return this.db.prepare('SELECT 1 FROM documents d JOIN collections c ON c.id = d.collection_id WHERE d.state = 1 AND c.name IS NOT NULL LIMIT 1').get() !== undefined;
   }
 
-  /** An embedding this document already has for the same text. */
-  reusable(job: Job, text: string): Float32Array | null {
+  /** An embedding this document already has for the same text, under the same headings. */
+  reusable(job: Job, piece: Piece): Float32Array | null {
     const row =
-      this.db.prepare('SELECT embedding FROM chunks WHERE document_id = ? AND epoch = ? AND text = ?').get(job.row, job.epoch, text) ??
-      this.db.prepare('SELECT embedding FROM staged WHERE document_id = ? AND epoch = ? AND text_key = ?').get(job.row, job.epoch, hash(text));
+      this.db.prepare('SELECT embedding FROM chunks WHERE document_id = ? AND epoch = ? AND text = ? AND headings = ?').get(job.row, job.epoch, piece.text, JSON.stringify(piece.headings)) ??
+      this.db.prepare('SELECT embedding FROM staged WHERE document_id = ? AND epoch = ? AND text_key = ?').get(job.row, job.epoch, hash(textToEmbed(piece)));
     return row ? fromBytes((row as { embedding: Uint8Array }).embedding) : null;
   }
 
   /** Whether the job is still worth doing: its text, settings and embeddings are all current. */
   isCurrent(job: Job): boolean {
     const row = this.db
-      .prepare('SELECT d.version, c.chunk_size, c.chunk_overlap FROM documents d JOIN collections c ON c.id = d.collection_id WHERE d.id = ?')
-      .get(job.row) as Pick<Job, 'version' | 'chunk_size' | 'chunk_overlap'> | undefined;
-    return (
-      row !== undefined && row.version === job.version && row.chunk_size === job.chunk_size &&
-      row.chunk_overlap === job.chunk_overlap && this.epoch === job.epoch
-    );
+      .prepare('SELECT d.version, c.chunk_size, c.chunk_overlap, c.split_at_headings FROM documents d JOIN collections c ON c.id = d.collection_id WHERE d.id = ?')
+      .get(job.row) as (Pick<Job, 'version'> & ChunkSettings) | undefined;
+    return row !== undefined && row.version === job.version && sameSettings(readSwitch(row), job) && this.epoch === job.epoch;
   }
 
-  stage(job: Job, text: string, vector: Float32Array): void {
+  stage(job: Job, piece: Piece, vector: Float32Array): void {
     if (!this.isCurrent(job)) return;
     this.db
       .prepare('INSERT OR REPLACE INTO staged (document_id, text_key, embedding, epoch) VALUES (?, ?, ?, ?)')
-      .run(job.row, hash(text), toBytes(vector), job.epoch);
+      .run(job.row, hash(textToEmbed(piece)), toBytes(vector), job.epoch);
   }
 
   /** Replaces a document's old chunks with its new ones, in one step. */
@@ -497,8 +507,8 @@ export class Store {
   }
 
   private insertChunks(row: number, chunks: EmbeddedChunk[], epoch: number): void {
-    const insert = this.db.prepare('INSERT INTO chunks (document_id, position, text, embedding, epoch) VALUES (?, ?, ?, ?, ?)');
-    chunks.forEach((chunk, position) => insert.run(row, position, chunk.text, toBytes(chunk.vector), epoch));
+    const insert = this.db.prepare('INSERT INTO chunks (document_id, position, text, headings, embedding, epoch) VALUES (?, ?, ?, ?, ?, ?)');
+    chunks.forEach((chunk, position) => insert.run(row, position, chunk.text, JSON.stringify(chunk.headings), toBytes(chunk.vector), epoch));
   }
 
   /** Gives up on a document after a few tries, so it can't hold up the rest. */
@@ -537,7 +547,7 @@ export class Store {
     });
   }
 
-  /** The chunks with this phrase, in every collection. */
+  /** The chunks with this phrase in their text or headings, in every collection. */
   private chunksWith(phrase: string): Set<number> {
     const rows = this.db.prepare('SELECT rowid AS id FROM chunk_words WHERE chunk_words MATCH ?').all(`"${indexWords(phrase).join(' ')}"`);
     return new Set((rows as { id: number }[]).map(row => row.id));
@@ -583,8 +593,9 @@ export class Store {
     return hits.sort((a, b) => order(b) - order(a)).slice(0, limit);
   }
 
-  chunkText(id: number): string {
-    return (this.db.prepare('SELECT text FROM chunks WHERE id = ?').get(id) as { text: string }).text;
+  chunk(id: number): Piece {
+    const { text, headings } = this.db.prepare('SELECT text, headings FROM chunks WHERE id = ?').get(id) as { text: string; headings: string };
+    return { text, headings: JSON.parse(headings) as string[] };
   }
 
   /** Documents with the same text, ignoring capitals and spacing. Finds ones still waiting too. */
@@ -632,9 +643,9 @@ export class Store {
     if (target && !mode) throw new RequestError(409, 'collection_exists', `Collection ${name} already exists. To import into it, add ?mode=merge or ?mode=replace`);
     const final = this.transaction(() => {
       // local-embed, or the chunk settings, may have changed while the file was being read.
-      const settings = this.db.prepare('SELECT chunk_size, chunk_overlap FROM collections WHERE id = ?').get(imported) as unknown as ChunkSettings;
+      const settings = readSwitch(this.db.prepare('SELECT chunk_size, chunk_overlap, split_at_headings FROM collections WHERE id = ?').get(imported) as unknown as ChunkSettings);
       const merging = target && mode === 'merge';
-      const outdated = merging && (settings.chunk_size !== target.chunk_size || settings.chunk_overlap !== target.chunk_overlap);
+      const outdated = merging && !sameSettings(settings, target);
       if (outdated || epoch !== this.epoch) {
         this.db.prepare('UPDATE documents SET state = ? WHERE collection_id = ? AND state = ?').run(REBUILD, imported, READY);
       }

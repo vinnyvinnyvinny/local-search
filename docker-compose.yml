@@ -4,7 +4,7 @@ name: local-search
 
 services:
   local-search:
-    image: ghcr.io/vinnyvinnyvinny/local-search:0.10.0
+    image: ghcr.io/vinnyvinnyvinny/local-search:0.11.0
     ports:
       # Only this machine can connect, unless BIND_ADDRESS is changed.
       - "${BIND_ADDRESS:-127.0.0.1}:${PORT:-9878}:9878"
@@ -19,7 +19,7 @@ services:
       - API_KEY=${API_KEY:-}
       - READ_API_KEY=${READ_API_KEY:-}
       - COLLECTION_KEYS=${COLLECTION_KEYS:-}
-      # Its old name.
+      # Its old name. The service won't start with it, so that a list isn't ignored by mistake.
       - APP_KEYS=${APP_KEYS:-}
       - SEARCH_WORDS_WEIGHT=${SEARCH_WORDS_WEIGHT:-}
       - SEARCH_SHARED_WORDS_WEIGHT=${SEARCH_SHARED_WORDS_WEIGHT:-0.15}

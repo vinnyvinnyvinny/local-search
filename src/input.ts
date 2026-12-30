@@ -150,14 +150,16 @@ function readQuery(fields: Fields, textField: 'query' | 'text', others: string[]
 
 export function readSettings(value: unknown, current: ChunkSettings = DEFAULT_CHUNKS): ChunkSettings {
   const fields = readFields(value, 'The request');
-  onlyKnown(fields, ['chunk_size', 'chunk_overlap'], 'the request');
+  onlyKnown(fields, ['chunk_size', 'chunk_overlap', 'split_at_headings'], 'the request');
   const size = fields['chunk_size'] ?? current.chunk_size;
   const overlap = fields['chunk_overlap'] ?? current.chunk_overlap;
+  const headings = fields['split_at_headings'] ?? current.split_at_headings;
   if (!Number.isInteger(size) || (size as number) < MIN_CHUNK_SIZE || (size as number) > MAX_CHUNK_SIZE) {
     throw invalid(`chunk_size must be a whole number from ${MIN_CHUNK_SIZE} to ${MAX_CHUNK_SIZE}`);
   }
   if (!Number.isInteger(overlap) || (overlap as number) < 0 || (overlap as number) > (size as number) / 2) {
     throw invalid(`chunk_overlap must be a whole number from 0 to half of chunk_size (${Math.floor((size as number) / 2)})`);
   }
-  return { chunk_size: size as number, chunk_overlap: overlap as number };
+  if (typeof headings !== 'boolean') throw invalid('split_at_headings must be true or false');
+  return { chunk_size: size as number, chunk_overlap: overlap as number, split_at_headings: headings };
 }

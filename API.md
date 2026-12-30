@@ -57,7 +57,7 @@ With an app's key, only the collections that it can read are listed.
 ### GET /collections/:name
 
 ```json
-{ "name": "notes", "chunk_size": 1000, "chunk_overlap": 150, "documents": 3, "chunks": 3, "waiting": 0, "failed": 0 }
+{ "name": "notes", "chunk_size": 1000, "chunk_overlap": 150, "split_at_headings": true, "documents": 3, "chunks": 3, "waiting": 0, "failed": 0 }
 ```
 
 - `waiting`: documents still to be embedded.
@@ -68,13 +68,18 @@ With an app's key, only the collections that it can read are listed.
 Sets how text is split into chunks. Creates the collection if needed.
 
 ```json
-{ "chunk_size": 1000, "chunk_overlap": 150 }
+{ "chunk_size": 1000, "chunk_overlap": 150, "split_at_headings": true }
 ```
 
 | Field | Default | Allowed |
 |---|---|---|
 | `chunk_size` | 1,000 characters | 200 to 8,000 |
 | `chunk_overlap` | 150 characters | 0 to half of `chunk_size` |
+| `split_at_headings` | `true` | `true` or `false`. It is `false` for collections made before 0.11, until you change it |
+
+Text no longer than `chunk_size` is one chunk. Longer text is split at a paragraph or sentence where possible.
+
+**With `split_at_headings`, a chunk also starts at each Markdown heading** (`#` to `######`), and keeps the headings above it, which count when searching. Sections under 200 characters are joined to the next. If a text has no such headings, or they don't look like real ones, such as comments in a script, it is split by length alone. Numbered headings, and lines in bold or capitals, don't count.
 
 A change splits and embeds every document again, in the background. The old chunks stay searchable until the new ones are ready.
 
@@ -146,7 +151,7 @@ One document, with the chunks that searches look at. Add `?embeddings=true` for 
 
 ```json
 { "id": "bins", "state": "ready", "characters": 31, "labels": { "area": "home" }, "text": "Bins go out on Tuesday evening.",
-  "model": "nomic-embed-text-v1.5", "dimensions": 768, "chunks": [ { "text": "Bins go out on Tuesday evening." } ] }
+  "model": "nomic-embed-text-v1.5", "dimensions": 768, "chunks": [ { "headings": [], "text": "Bins go out on Tuesday evening." } ] }
 ```
 
 While new text is waiting, `chunks` can still be those of the old text, because searches use them until the new ones are ready.
@@ -181,18 +186,19 @@ A flat picture of the embeddings, with documents of similar meaning usually clos
 
 - `filter` (optional): every label given must match. In lists, one item in common is enough.
 - `ids` (optional): look only at these documents.
-- `contains` (optional): up to 20 exact names or phrases. A document must have all of them, each within one chunk.
+- `contains` (optional): up to 20 exact names or phrases. A document must have all of them, each within one chunk or one chunk's headings.
 - `words_weight` (optional): how much matching words count, from 0 to 1. 0 goes by meaning alone. The default is the service's `SEARCH_WORDS_WEIGHT` setting, or 0.2 if that isn't set.
 - `limit` (optional): 1 to 1,000. The default is 5.
 
 ```json
 { "complete": true, "results": [
-  { "id": "bins", "chunk": "Bins go out on Tuesday evening.", "score": 0.7812, "words": 0.1034, "labels": { "area": "home", "tags": ["weekly"] } }
+  { "id": "bins", "headings": [], "chunk": "Bins go out on Tuesday evening.", "score": 0.7812, "words": 0.1034, "labels": { "area": "home", "tags": ["weekly"] } }
 ] }
 ```
 
+- `headings`: the headings the chunk starts under, outermost first, such as `["Handbook", "Holidays"]`. Empty if the text wasn't [split at headings](#put-collectionsname).
 - `score`: how close the meaning is.
-- `words`: how much of the question's wording the chunk has, from 0 to 1. Words that few chunks have count for more.
+- `words`: how much of the question's wording the chunk and its headings have, from 0 to 1. Words that few chunks have count for more.
 
 Each document appears once, with its best chunk. Results are in order of `score + words_weight × words²`, so the first doesn't always have the highest `score`.
 
@@ -220,7 +226,7 @@ Finds entries that may already say the same thing as a new text.
 
 ```json
 { "complete": true, "matches": [
-  { "id": "bins", "chunk": "Bins go out on Tuesday evening.", "exact": false, "score": 0.8421, "shared_words": 0.5, "labels": { "area": "home" } }
+  { "id": "bins", "headings": [], "chunk": "Bins go out on Tuesday evening.", "exact": false, "score": 0.8421, "shared_words": 0.5, "labels": { "area": "home" } }
 ] }
 ```
 
@@ -269,7 +275,7 @@ With an app's key, `collections` says what it can use, and `access` is the most 
 ## GET /health
 
 ```json
-{ "status": "ok", "version": "0.10.0", "model_ready": true, "waiting": 0 }
+{ "status": "ok", "version": "0.11.0", "model_ready": true, "waiting": 0 }
 ```
 
 `model_ready` says whether local-embed can be used. `waiting` counts documents to be embedded in all collections. `status` is `ok` either way.
