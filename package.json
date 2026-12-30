@@ -1,6 +1,6 @@
 {
   "name": "@vinnyvinnyvinny/local-search",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "description": "Local search by meaning: stores text and finds it again, using local-embed",
   "private": true,
   "license": "MIT",

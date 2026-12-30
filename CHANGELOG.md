@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.11.0
+
+**Export your collections before updating if you may want to go back: earlier versions can't open the data afterwards.**
+
+- Long text with Markdown headings is now split at them, in new collections. Each chunk keeps the headings above it, which count when searching. In [a test on 40 questions](DESIGN-headings.md#results-29-december-2026), the right text came first for 27, up from 15. It makes more chunks, so embedding takes longer: about a quarter more in that test.
+- Text without headings, or whose headings don't look like real ones, is split by length as before.
+- **Collections you already have don't change,** and nothing is embedded again by updating. To split one at its headings, send `{ "split_at_headings": true }` to `PUT /collections/NAME`. To go back, send `false`.
+- Answers have a new field, `headings`, for each chunk.
+- Files exported by earlier versions import as before, and stay split by length.
+- **`APP_KEYS`, the old name of `COLLECTION_KEYS`, no longer works.** If you still use it, the service doesn't start, and the log says what to rename. Only 0.9.0 ever used that name on its own.
+
 ## 0.10.0
 
 - `APP_KEYS` is now called `COLLECTION_KEYS`, as it says what the keys open. The old name still works. With Docker, download the new `docker-compose.yml` before using the new name: older ones don't pass it on, which can leave the service open.

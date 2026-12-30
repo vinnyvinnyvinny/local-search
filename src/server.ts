@@ -103,9 +103,15 @@ export async function buildServer({ embedder: givenEmbedder, waitMs = WAIT_MS, .
       name: collection.name,
       chunk_size: collection.chunk_size,
       chunk_overlap: collection.chunk_overlap,
+      split_at_headings: collection.split_at_headings,
       ...counts,
       ...(counts.failed > 0 && { failed_ids: store.failedIds(collection.id) }),
     };
+  };
+  /** A chunk as answers show it, with the headings it is under. */
+  const found = (chunkId: number) => {
+    const { text: chunk, headings } = store.chunk(chunkId);
+    return { headings, chunk };
   };
   /** Whether an answer has every match. If not, says what to do something about first: wait, ask for more, or look at what failed. */
   const completeness = (collection: Collection, limited: boolean) => {
@@ -186,7 +192,7 @@ export async function buildServer({ embedder: givenEmbedder, waitMs = WAIT_MS, .
     return {
       ...document,
       ...(stored.length > 0 && { model: store.identity()?.model, dimensions: stored[0]!.vector.length }),
-      chunks: stored.map(({ text, vector }) => ({ text, ...(embeddings === 'true' && { embedding: Array.from(vector) }) })),
+      chunks: stored.map(({ text, headings, vector }) => ({ headings, text, ...(embeddings === 'true' && { embedding: Array.from(vector) }) })),
     };
   });
 
@@ -198,7 +204,7 @@ export async function buildServer({ embedder: givenEmbedder, waitMs = WAIT_MS, .
     if (chunk >= stored.length) throw invalid(`chunk must be from 0 to ${stored.length - 1} for this document`);
     // One extra for the document itself, and one that shows whether there are more.
     const hits = store.nearest(collection.id, stored[chunk]!.vector, limit + 2, {}).filter(hit => hit.id !== id);
-    const results = hits.slice(0, limit).map(({ id: other, labels, chunkId, score }) => ({ id: other, chunk: store.chunkText(chunkId), score: round(score), labels }));
+    const results = hits.slice(0, limit).map(({ id: other, labels, chunkId, score }) => ({ id: other, ...found(chunkId), score: round(score), labels }));
     return { ...completeness(collection, hits.length > limit), results };
   });
 
@@ -220,7 +226,7 @@ export async function buildServer({ embedder: givenEmbedder, waitMs = WAIT_MS, .
     const hits = store.nearest(collection.id, vector, limit + 1, scope, { text, weight }); // One extra shows whether there are more.
     const results = hits
       .slice(0, limit)
-      .map(({ id, labels, chunkId, score, words: share }) => ({ id, chunk: store.chunkText(chunkId), score: round(score), words: round(share), labels }));
+      .map(({ id, labels, chunkId, score, words: share }) => ({ id, ...found(chunkId), score: round(score), words: round(share), labels }));
     return { ...completeness(collection, hits.length > limit), results };
   });
 
@@ -233,16 +239,16 @@ export async function buildServer({ embedder: givenEmbedder, waitMs = WAIT_MS, .
     const collection = store.get(request.params.name);
 
     const identical = store.identical(collection.id, text, scope);
-    const matches = identical.map(({ id, text: chunk, labels }) => ({ id, chunk: chunk.trim(), exact: true, score: 1, shared_words: 1, labels }));
-    const found = new Set(identical.map(({ id }) => id));
+    const matches = identical.map(({ id, text: chunk, labels }) => ({ id, headings: [] as string[], chunk: chunk.trim(), exact: true, score: 1, shared_words: 1, labels }));
+    const same = new Set(identical.map(({ id }) => id));
     const wanted = words(text);
     const order = ({ score, shared_words }: { score: number; shared_words: number }) => score + weight * shared_words;
     const near = store
-      .nearest(collection.id, vector, Math.max(CHECK_CANDIDATES, limit + 1) + found.size, scope)
-      .filter(({ id }) => !found.has(id))
+      .nearest(collection.id, vector, Math.max(CHECK_CANDIDATES, limit + 1) + same.size, scope)
+      .filter(({ id }) => !same.has(id))
       .map(({ id, labels, chunkId, score }: Hit) => {
-        const chunk = store.chunkText(chunkId);
-        return { id, chunk, exact: false, score: round(score), shared_words: round(sharedWords(wanted, words(chunk))), labels };
+        const { headings, chunk } = found(chunkId);
+        return { id, headings, chunk, exact: false, score: round(score), shared_words: round(sharedWords(wanted, words(chunk))), labels };
       })
       .sort((a, b) => order(b) - order(a));
     const all = [...matches, ...near];

@@ -1,6 +1,7 @@
 import { EventEmitter, once } from 'node:events';
-import { halve, splitText } from './chunker.js';
+import { halve } from './chunker.js';
 import { EmbedUnavailable, fromBase64, similarity, TextTooLong, toBytes, type Embedder } from './embed-client.js';
+import { splitDocument, textToEmbed } from './headings.js';
 import type { EmbeddedChunk, Job, Store } from './store.js';
 
 // Embedded again whenever local-embed may have changed, to see whether its embeddings did.
@@ -120,26 +121,26 @@ export class Worker {
   }
 
   private async embed(job: Job): Promise<void> {
-    const todo = splitText(job.text, job);
+    const todo = splitDocument(job.text, job);
     const chunks: EmbeddedChunk[] = [];
     while (todo.length > 0) {
-      const text = todo.shift()!;
-      let vector = this.store.reusable(job, text);
+      const piece = todo.shift()!;
+      let vector = this.store.reusable(job, piece);
       if (!vector) {
         try {
-          vector = (await this.embedder.embed(text, 'search_document')).vector;
+          vector = (await this.embedder.embed(textToEmbed(piece), 'search_document')).vector;
         } catch (err) {
-          const halves = err instanceof TextTooLong ? halve(text) : null;
+          const halves = err instanceof TextTooLong ? halve(piece.text) : null;
           if (!halves) throw err;
-          todo.unshift(...halves);
+          todo.unshift(...halves.map(text => ({ ...piece, text })));
           continue;
         }
-        this.store.stage(job, text, vector);
+        this.store.stage(job, piece, vector);
         // What is done so far is kept, so it is fine to leave and come back.
         if (this.stopping.signal.aborted || !this.store.isCurrent(job)) return;
         if (job.state !== 1 && todo.length > 0 && this.store.hasNew()) return;
       }
-      chunks.push({ text, vector });
+      chunks.push({ ...piece, vector });
     }
     await this.check(); // local-embed may have been updated part-way through.
     this.store.finish(job, chunks);

@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { halve, splitText } from '../src/chunker.js';
+import { halve, splitRanges } from '../src/chunker.js';
+
+const splitText = (text: string, settings: { chunk_size: number; chunk_overlap: number }) => splitRanges(text, settings).map(([from, to]) => text.slice(from, to));
 
 const sentence = (n: number) => `This is sentence number ${n} of the long text.`;
 const long = Array.from({ length: 100 }, (_, i) => sentence(i)).join(' ');

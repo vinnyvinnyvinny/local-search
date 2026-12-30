@@ -10,7 +10,7 @@ Search by meaning, and by exact names and words, for your app. It runs on your o
 In a new folder:
 
 ```bash
-curl -fO https://raw.githubusercontent.com/vinnyvinnyvinny/local-search/v0.10.0/docker-compose.yml
+curl -fO https://raw.githubusercontent.com/vinnyvinnyvinny/local-search/v0.11.0/docker-compose.yml
 docker compose up -d
 ```
 
@@ -46,7 +46,7 @@ Every request is described in [API.md](API.md), along with [what stays the same]
 - **Adding is quick, but embedding is not.** Text is saved at once, and becomes searchable when it has been embedded in the background. On a small laptop, allow one or two seconds for each 1,000 characters. Until then, answers say `"complete": false`, with `"stopped_by": "waiting"`.
 - **Scores have no fixed meaning.** What counts as a good match depends on your text, so try some real questions before choosing a cut-off.
 - **Matching words move results up,** which helps with names, codes and part numbers. To get only documents that have one, add `"contains": ["87-AX2"]` to a search. Spelling mistakes and parts of words don't match.
-- **Long documents are searched in parts.** If a name is only at the start, later parts don't count as mentioning it.
+- **Long documents are searched in parts.** Text with Markdown headings is split at them, and each part keeps the headings above it. Otherwise, if a name is only at the start, later parts don't count as mentioning it. See [the settings](API.md#put-collectionsname).
 - **Filters are not a security barrier,** and nor are collections. Anyone who can reach the service can read everything in it, unless you [set an API key](#api-key). Then anyone with the key can.
 
 ### "Do I already have this?"
@@ -140,7 +140,6 @@ assistant  KEY_3  recipes:read work-notes:read
 - `API_KEY` and `READ_API_KEY` still open every collection, so don't give those to an app that you want to limit. Every key must be different.
 - **With any app's key, every request needs a key,** even if there is no `API_KEY`.
 - In a list that local-graph and local-search share, `graph/recipes:read` is only for local-graph, and `search/recipes:read` only for local-search.
-- `APP_KEYS`, the old name of this setting, still works. If both are set, only `COLLECTION_KEYS` counts.
 - To change a key without stopping the app, add a second line with the same name and a new key, move the app to it, then remove the old line. Changes count from the next `docker compose up -d`.
 - **This separates apps, not the people who use them.** If an app has several users, it must still check who can see what.
 - `/health` needs no key, and counts the documents waiting in all collections.
@@ -199,7 +198,7 @@ To run your changes beside an installed copy, on port 9978:
 docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build
 ```
 
-[DESIGN.md](DESIGN.md) explains how it works, and [DESIGN-words.md](DESIGN-words.md) how words are matched.
+[DESIGN.md](DESIGN.md) explains how it works, and [DESIGN-words.md](DESIGN-words.md) how words are matched, and [DESIGN-headings.md](DESIGN-headings.md) how text is split at headings.
 
 ### Releasing
 

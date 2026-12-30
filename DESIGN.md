@@ -91,7 +91,9 @@ Each collection has its own, set before adding documents or changed later:
 
 Smaller chunks point to a more exact place, but carry less context. Larger ones suit text that only makes sense as a whole. A document shorter than `chunk_size` is never split.
 
-Changing either setting splits and embeds the collection again. Searches use the old chunks until each document's new ones are ready. If a chunk is still too long for local-embed, which counts tokens instead of characters, it is split further.
+A third setting, `split_at_headings`, came in 0.11: see [DESIGN-headings.md](DESIGN-headings.md).
+
+Changing any of them splits and embeds the collection again. Searches use the old chunks until each document's new ones are ready. If a chunk is still too long for local-embed, which counts tokens instead of characters, it is split further.
 
 ### Export and import
 

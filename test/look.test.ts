@@ -82,7 +82,7 @@ describe('looking inside a document', () => {
     const plain = (await call('GET', '/collections/notes/documents/a%2Fb%20c')).body;
     expect(plain).toMatchObject({ id: 'a/b c', state: 'ready', text, model: 'fake', dimensions: 256 });
     expect(plain.chunks.length).toBeGreaterThan(3);
-    expect(Object.keys(plain.chunks[0])).toEqual(['text']);
+    expect(Object.keys(plain.chunks[0])).toEqual(['headings', 'text']);
     const { chunks } = (await call('GET', '/collections/notes/documents/a%2Fb%20c?embeddings=true')).body;
     expect(chunks[0].embedding).toHaveLength(256);
     expect((await call('GET', '/collections/notes/documents/a?embeddings=yes')).status).toBe(400);

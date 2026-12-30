@@ -281,7 +281,7 @@ function showResults(name, answer) {
     const fill = make('div');
     fill.style.width = Math.max(0, Math.min(1, hit.score)) * 100 + '%';
     bar.append(fill);
-    box.append(head, make('p', '', hit.chunk), make('div', 'muted', details.join(' · ')), bar);
+    box.append(head, ...under(hit.headings), make('p', '', hit.chunk), make('div', 'muted', details.join(' · ')), bar);
     parts.push(box);
   }
   $('results').replaceChildren(...parts);
@@ -456,7 +456,12 @@ function tryForm(name, id) {
   return form;
 }
 
-function chunkBox(name, id, { text, embedding }, i, of) {
+/** The headings a chunk is under, if it has any. */
+function under(headings) {
+  return headings.length ? [make('div', 'muted', headings.join(' › '))] : [];
+}
+
+function chunkBox(name, id, { headings, text, embedding }, i, of) {
   const box = make('div', 'hit');
   const head = make('div', 'hit-head');
   const similar = make('button', 'btn quiet', 'Similar documents');
@@ -472,7 +477,7 @@ function chunkBox(name, id, { text, embedding }, i, of) {
         const link = make('button', 'link', hit.id);
         link.onclick = () => openDocument(hit.id);
         top.append(link, make('span', 'tag', 'Score ' + hit.score.toFixed(2)));
-        row.append(top, make('div', 'start', hit.chunk));
+        row.append(top, ...under(hit.headings), make('div', 'start', hit.chunk));
         return row;
       }));
       if (!results.length) found.replaceChildren(make('p', 'muted', 'There are no others.'));
@@ -488,7 +493,7 @@ function chunkBox(name, id, { text, embedding }, i, of) {
   const numbers = make('details');
   numbers.append(make('summary', '', 'Embedding: ' + embedding.length.toLocaleString() + ' numbers, from ' + embedding.reduce((a, b) => Math.min(a, b)).toFixed(3) + ' to ' + embedding.reduce((a, b) => Math.max(a, b)).toFixed(3)));
   numbers.append(make('div', 'numbers', embedding.map(value => value.toFixed(5)).join(', ')));
-  box.append(head, make('p', '', text), canvas, numbers, found);
+  box.append(head, ...under(headings), make('p', '', text), canvas, numbers, found);
   return box;
 }
 
